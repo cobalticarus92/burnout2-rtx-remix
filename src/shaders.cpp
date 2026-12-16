@@ -173,7 +173,7 @@ const char* shader_profile(ShaderKind kind) {
     if(kind==ShaderKind::launch ||
        kind==ShaderKind::flow_depth || kind==ShaderKind::flow_depth_ms ||
        (kind>=ShaderKind::ao_low && kind<=ShaderKind::ao_high)) return "cs_5_0";
-    if(kind==ShaderKind::clear_pixel || kind==ShaderKind::display_pixel || kind==ShaderKind::gui_pixel || kind==ShaderKind::hdr_expand ||
+    if(kind==ShaderKind::clear_pixel || kind==ShaderKind::display_pixel || kind==ShaderKind::gui_pixel || kind==ShaderKind::hdr_expand || kind==ShaderKind::overlay_extract ||
        (kind>=ShaderKind::combiner0 && kind<=ShaderKind::combiner8) ||
        kind==ShaderKind::fxaa ||
        kind==ShaderKind::copy_multisample || kind==ShaderKind::copy_multisample_stencil ||
@@ -186,6 +186,18 @@ const char* shader_profile(ShaderKind kind) {
 }
 std::string shader_source(ShaderKind kind) {
     if(kind==ShaderKind::hdr_expand) return hdr_shader_source();
+    // The interface over black is its own colour; over white it also shows how
+    // much of the scene it lets through. Emit straight alpha.
+    if(kind==ShaderKind::overlay_extract) return R"(
+Texture2D<float4> black:register(t0);
+Texture2D<float4> white:register(t1);
+float4 main(float4 position:SV_Position):SV_Target {
+ int3 at=int3(position.xy,0);
+ float3 low=saturate(black.Load(at).rgb),high=saturate(white.Load(at).rgb);
+ float alpha=saturate(1-dot(high-low,1.0/3));
+ alpha=max(alpha,max(low.r,max(low.g,low.b)));
+ return alpha<0.002?float4(0,0,0,0):float4(saturate(low/alpha),alpha);
+})";
     if(kind==ShaderKind::copy_multisample || kind==ShaderKind::copy_multisample_stencil ||
        kind==ShaderKind::copy_surface || kind==ShaderKind::copy_surface_stencil) {
         const bool multisample=kind==ShaderKind::copy_multisample || kind==ShaderKind::copy_multisample_stencil;

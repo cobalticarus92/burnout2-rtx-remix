@@ -2,6 +2,7 @@
 #include "input.h"
 #include "file.h"
 #include "xbox.h"
+#include "remix.h"
 #include "xbox_save.h"
 #include "diagnostics.h"
 #include "custom_music.h"
@@ -102,6 +103,9 @@ struct Preferences {
     int aspect_ratio=0; // 0=4:3, 1=16:9, 2=21:9.
     int refresh_rate=60,volume=100,resolution_scale=1,antialiasing=0,anisotropy=0;
     int ambient_occlusion=0,ambient_occlusion_strength=35;
+    bool rtx_remix=false;
+    int rtx_weather=0,rtx_time=0,rtx_fog=100,rtx_night=3,rtx_lamps=100,rtx_vehicles=100,rtx_exposure=0,rtx_car_glows=1,rtx_paint=0,rtx_coat=100,rtx_glow_size=50;
+    bool rtx_markers=true,rtx_lights=true,rtx_lamp_glows=true,rtx_car_lenses=true,rtx_raster_rain=true,rtx_fixtures=true,rtx_all_around=true,rtx_wet_roads=true,rtx_airport_shine=false,rtx_matte_trim=true;
     bool hdr=false;
     int hdr_paper_white=200,hdr_peak=0;
     bool custom_music=false,loop_track=false,mute_on_focus_loss=false;
@@ -131,6 +135,28 @@ struct Preferences {
                 if(value.size()<destination.size()) copy_text(destination.data(),destination.size(),value.c_str());
             } else if(key=="vsync") vsync=value=="1";
             else if(key=="hdr") hdr=value=="1";
+            else if(key=="rtx_remix") rtx_remix=value=="1";
+            else if(key=="rtx_weather") number(rtx_weather,0,int(remix_weathers.size())-1);
+            else if(key=="rtx_time") number(rtx_time,0,int(remix_times.size())-1);
+            else if(key=="rtx_fog") number(rtx_fog,0,300);
+            else if(key=="rtx_night") number(rtx_night,0,10);
+            else if(key=="rtx_markers") rtx_markers=value=="1";
+            else if(key=="rtx_lights") rtx_lights=value=="1";
+            else if(key=="rtx_lamps") number(rtx_lamps,0,500);
+            else if(key=="rtx_vehicles") number(rtx_vehicles,0,500);
+            else if(key=="rtx_exposure") number(rtx_exposure,-6,6);
+            else if(key=="rtx_car_glows") number(rtx_car_glows,0,int(remix_car_glows.size())-1);
+            else if(key=="rtx_lamp_glows") rtx_lamp_glows=value=="1";
+            else if(key=="rtx_finish") number(rtx_paint,0,int(remix_paints.size())-1);
+            else if(key=="rtx_coat") number(rtx_coat,0,200);
+            else if(key=="rtx_matte_trim") rtx_matte_trim=value=="1";
+            else if(key=="rtx_glow_size") number(rtx_glow_size,10,150);
+            else if(key=="rtx_car_lenses") rtx_car_lenses=value=="1";
+            else if(key=="rtx_fixtures") rtx_fixtures=value=="1";
+            else if(key=="rtx_all_around") rtx_all_around=value=="1";
+            else if(key=="rtx_wet_roads") rtx_wet_roads=value=="1";
+            else if(key=="rtx_raster_rain") rtx_raster_rain=value=="1";
+            else if(key=="rtx_airport_shine") rtx_airport_shine=value=="1";
             else if(key=="hdr_paper_white") number(hdr_paper_white,80,500);
             else if(key=="hdr_peak") {if(value=="0") hdr_peak=0;else number(hdr_peak,200,10000);}
             else if(key=="fullscreen") fullscreen=value=="1";
@@ -192,7 +218,8 @@ struct Preferences {
             <<"\ncamera_fov="<<camera_fov<<"\nlanguage="<<language
             <<"\nantialiasing="<<antialiasing<<"\nanisotropy="<<anisotropy
             <<"\nambient_occlusion="<<ambient_occlusion<<"\nambient_occlusion_strength="<<ambient_occlusion_strength
-            <<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
+            <<"\nrtx_remix="<<rtx_remix<<"\nrtx_weather="<<rtx_weather<<"\nrtx_time="<<rtx_time<<"\nrtx_fog="<<rtx_fog<<"\nrtx_night="<<rtx_night<<"\nrtx_markers="<<rtx_markers<<"\nrtx_lights="<<rtx_lights<<"\nrtx_lamps="<<rtx_lamps<<"\nrtx_vehicles="<<rtx_vehicles<<"\nrtx_exposure="<<rtx_exposure<<"\nrtx_car_glows="<<rtx_car_glows
+            <<"\nrtx_lamp_glows="<<rtx_lamp_glows<<"\nrtx_car_lenses="<<rtx_car_lenses<<"\nrtx_raster_rain="<<rtx_raster_rain<<"\nrtx_fixtures="<<rtx_fixtures<<"\nrtx_all_around="<<rtx_all_around<<"\nrtx_wet_roads="<<rtx_wet_roads<<"\nrtx_airport_shine="<<rtx_airport_shine<<"\nrtx_finish="<<rtx_paint<<"\nrtx_coat="<<rtx_coat<<"\nrtx_matte_trim="<<rtx_matte_trim<<"\nrtx_glow_size="<<rtx_glow_size<<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
             <<"\nskip_intro="<<skip_intro<<"\nfast_load="<<fast_load<<"\nclean_hud="<<clean_hud<<"\nmotion_blur="<<motion_blur<<"\ndraw_distance="<<draw_distance
             <<"\ncustom_music="<<custom_music<<"\nloop_track="<<loop_track<<"\nmusic_folder="<<music_folder.data()<<"\ndiscord_presence="<<discord_presence<<'\n';
         for(unsigned i=0;i<input_actions.size();++i) file<<"key_"<<input_actions[i].id<<'='<<bindings[i]<<'\n';
@@ -203,6 +230,8 @@ struct Preferences {
     }
     void select_refresh_rate(int rate) {refresh_rate=rate;}
     float aspect() const {return aspect_ratio==2?21.0f/9:aspect_ratio==1?16.0f/9:4.0f/3;}
+    RemixOptions remix_options() const {return {rtx_weather,rtx_time,rtx_fog,rtx_night,rtx_markers,rtx_lights,rtx_lamps,rtx_vehicles,
+        rtx_exposure,rtx_lamp_glows,rtx_car_glows,rtx_car_lenses,rtx_raster_rain,rtx_fixtures,rtx_all_around,rtx_wet_roads,rtx_airport_shine,rtx_paint,rtx_coat,rtx_matte_trim,rtx_glow_size};}
     HdrSettings hdr_options() const {return {hdr,unsigned(hdr_paper_white),unsigned(hdr_peak)};}
     float output_gain(bool focused) const {return muted || (mute_on_focus_loss && !focused)?0:volume/100.0f;}
 
@@ -437,6 +466,8 @@ struct App {
     static constexpr int minimum_width=640,minimum_height=480;
     SDL_Window* window=nullptr;
     std::unique_ptr<Renderer> renderer;
+    std::unique_ptr<Remix> remix; // Loaded once, when first enabled.
+    std::string remix_error;      // Why it could not start, for the settings page.
     std::unique_ptr<Input> input;
     std::unique_ptr<ControlScript> controls;
     Preferences settings;
@@ -579,7 +610,7 @@ struct App {
             if(ImGui::GetIO().BackendPlatformUserData) ImGui_ImplSDL3_Shutdown();
             ImGui::DestroyContext();
         }
-        logo.Reset();input.reset();controls.reset();renderer.reset();if(window) SDL_DestroyWindow(window);window=nullptr;SDL_Quit();
+        logo.Reset();input.reset();controls.reset();if(renderer) renderer->scene_capture(nullptr);remix.reset();renderer.reset();if(window) SDL_DestroyWindow(window);window=nullptr;SDL_Quit();
     }
     ~App() {music_import.cancel();finish_texture_pack_install(true);save_settings();save_achievements(true);cleanup();}
     void log_message(std::string message) {
@@ -934,6 +965,9 @@ struct App {
         ImGui_ImplSDL3_ProcessEvent(&event);
         if(event.type==SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode==SDL_SCANCODE_F8) capture_frame();
         if(event.type==SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode==SDL_SCANCODE_F9) toggle_performance();
+        if(event.type==SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode==SDL_SCANCODE_F10 && Remix::supported()) {
+            settings.rtx_remix=!settings.rtx_remix;settings_pending=settings_dirty=true;
+        }
     }
     void update_cursor() {
         const auto flags=SDL_GetWindowFlags(window);
@@ -1512,6 +1546,74 @@ struct App {
                         setting_label("Draw distance");
                         if(ImGui::Combo("##Draw distance",&distance,distance_labels,3)) {settings.draw_distance=distances[distance];changed=true;}
                         setting_help("Draws compatible scenery and traffic farther away and keeps traffic bodies and loose parts at full mesh detail. Applies immediately; enabling extra scenery can briefly pause to load it. Higher settings can increase rendering work.");
+                        ImGui::Spacing();ImGui::SeparatorText("RTX REMIX");
+                        ImGui::BeginDisabled(!Remix::supported());
+                        changed|=ImGui::Checkbox("Path tracing (F10)",&settings.rtx_remix);
+                        setting_help("Rebuilds each race with RTX Remix Plus: path-traced sunlight, sky, shadows and reflections. Needs a ray tracing graphics card and RTX Remix Plus 2.2 or newer in the remix folder beside the game. Menus, video and split screen keep the original picture. Alt+X opens the Remix menu.");
+                        ImGui::EndDisabled();
+                        if(!settings.rtx_remix && !remix_error.empty()) ImGui::TextWrapped("%s",remix_error.c_str());
+                        if(settings.rtx_remix) {
+                            setting_label("Weather");
+                            if(ImGui::Combo("##RTX weather",&settings.rtx_weather,remix_weathers.data(),int(remix_weathers.size()))) changed=true;
+                            setting_help("Follow the track uses the weather of the event: each track has a look for its ordinary and its bad-weather version, in the remix/weather folder. The other choices show one sky everywhere. The race itself does not change.");
+                            setting_label("Time of day");
+                            if(ImGui::Combo("##RTX time",&settings.rtx_time,remix_times.data(),int(remix_times.size()))) changed=true;
+                            setting_help("Follow the track uses the hour its original sky was painted at, such as night at the airport terminals. Sunlight always comes from the direction the game uses.");
+                            setting_label("Fog amount");
+                            changed|=ImGui::SliderInt("##RTX fog",&settings.rtx_fog,0,300,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("100% matches the distance at which the original game fades the track into fog. 0% removes the fog.");
+                            setting_label("Night brightness");
+                            changed|=ImGui::SliderInt("##RTX night",&settings.rtx_night,0,10,"+%d stops",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("Brightens moonlight, stars and the night sky. 0 is physically correct and very dark. It does nothing by day.");
+                            setting_label("Night exposure");
+                            const auto exposure=std::format("{:+.1f} stops",settings.rtx_exposure*.5);
+                            changed|=ImGui::SliderInt("##RTX exposure",&settings.rtx_exposure,-6,6,exposure.c_str(),ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("Makes the whole picture brighter or darker at night, lamps included. It does nothing by day.");
+                            changed|=ImGui::Checkbox("Street lamps and car lights",&settings.rtx_lights);
+                            setting_help("Street lamps, runway lights, headlights, brake lights and indicators light up the road and everything around them. The game decides when they are on; they also come on at a dusk or night chosen above.");
+                            ImGui::BeginDisabled(!settings.rtx_lights);
+                            setting_label("Street lamp brightness");
+                            changed|=ImGui::SliderInt("##RTX lamps",&settings.rtx_lamps,0,500,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("100% is about as bright as real street lamps.");
+                            setting_label("Car light brightness");
+                            changed|=ImGui::SliderInt("##RTX vehicles",&settings.rtx_vehicles,0,500,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("100% is about as bright as real headlights, brake lights and indicators.");
+                            ImGui::EndDisabled();
+                            setting_label("Car paint");
+                            if(ImGui::Combo("##RTX paint",&settings.rtx_paint,remix_paints.data(),int(remix_paints.size()))) changed=true;
+                            setting_help("Showroom follows the car select screen: the soft silvery sheen of the original under a clear lacquer. Original is paint with a soft shine and no lacquer. Gloss and Metallic give every car the same kind of finish.");
+                            ImGui::BeginDisabled(settings.rtx_paint==1);
+                            setting_label("Paint reflections");
+                            changed|=ImGui::SliderInt("##RTX coat",&settings.rtx_coat,0,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("How strongly the clear lacquer over the paint reflects. The paler the paint, the sooner its sharp reflections fade below 100%. 0% is bare paint.");
+                            changed|=ImGui::Checkbox("Matte grilles and plastics",&settings.rtx_matte_trim);
+                            setting_help("Dark grilles, rubber and the underside reflect less than the paint around them.");
+                            ImGui::EndDisabled();
+                            changed|=ImGui::Checkbox("Keep what is behind the camera",&settings.rtx_all_around);
+                            setting_help("Buildings, cars and lamps outside the picture still give light, cast shadows and appear in reflections. Turning it off is faster.");
+                            changed|=ImGui::Checkbox("Wet roads in the rain",&settings.rtx_wet_roads);
+                            setting_help("Roads turn smooth and shiny when it rains. The airport has its own setting.");
+                            changed|=ImGui::Checkbox("Tunnel and ceiling lamps",&settings.rtx_fixtures);
+                            setting_help("The lamps painted on tunnels, ceilings, windows and signs shine, and light what is around them. Street lamp brightness applies to them too.");
+                            changed|=ImGui::Checkbox("Glowing car lamps",&settings.rtx_car_lenses);
+                            setting_help("The headlamps, tail lamps and brake lamps painted on each car shine when the game switches them on.");
+                            setting_label("Glow around car lights");
+                            if(ImGui::Combo("##RTX car glows",&settings.rtx_car_glows,remix_car_glows.data(),int(remix_car_glows.size()))) changed=true;
+                            setting_help("The flat glow the original game draws in front of car lights. Headlights only also keeps it for indicators, beacons and tail lamps that cannot shine by themselves.");
+                            changed|=ImGui::Checkbox("Glow around street lamps",&settings.rtx_lamp_glows);
+                            setting_help("The flat glow the original game draws around street lamps, runway lights and signals.");
+                            setting_label("Size of glows");
+                            changed|=ImGui::SliderInt("##RTX glow size",&settings.rtx_glow_size,10,150,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("100% is the size of the original glows around car lights and street lamps.");
+                            changed|=ImGui::Checkbox("Original rain, splashes and snow",&settings.rtx_raster_rain);
+                            setting_help("The original renderer draws rain and its splashes over the path traced picture. Off: the splashes are traced with the scene, and falling rain is left out.");
+                            changed|=ImGui::Checkbox("Wet road reflections at the airport",&settings.rtx_airport_shine);
+                            setting_help("The road, apron and runway of Airport Terminal 1 and 2 reflect the sky and the lamps. Other tracks are not affected.");
+                            changed|=ImGui::Checkbox("Start, finish and rival markers",&settings.rtx_markers);
+                            setting_help("Shows the signs the game hangs over the road and over rival cars.");
+                            ImGui::TextWrapped("The path traced picture returns when this menu closes.");
+                        }
+                        if(settings.rtx_remix && remix) disabled_text("%s",remix->status().c_str());
                         ImGui::Spacing();ImGui::SeparatorText("IMAGE QUALITY");
                         constexpr const char* levels[]={"Off (original)","FXAA Low","FXAA Medium","FXAA High","MSAA 2x","MSAA 4x","MSAA 8x"};
                         setting_label("Antialiasing");
@@ -1677,7 +1779,7 @@ struct App {
             if(!ImGui::IsAnyItemActive() || !show_settings || launch) save_settings();
             ImGui::End();
         }
-        if(playing && settings.show_fps) {
+        if(playing && settings.show_fps && !scene_covers) {
             const auto* viewport=ImGui::GetMainViewport();
             ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-12*ui_scale,viewport->WorkPos.y+12*ui_scale},ImGuiCond_Always,{1,0});
             ImGui::SetNextWindowBgAlpha(0.65f);
@@ -1694,6 +1796,13 @@ struct App {
         }
         achievement_toast();
         script_toast();
+        if(playing && settings.rtx_remix && remix && !remix->ready()) {
+            const auto* viewport=ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos({viewport->WorkPos.x+12*ui_scale,viewport->WorkPos.y+viewport->WorkSize.y-12*ui_scale},ImGuiCond_Always,{0,1});
+            ImGui::SetNextWindowSize({std::min(460*ui_scale,viewport->WorkSize.x-24*ui_scale),0});ImGui::SetNextWindowBgAlpha(.8f);
+            ImGui::Begin("RTX Remix",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing);
+            ImGui::TextDisabled("RTX Remix");ImGui::TextWrapped("%s",remix->status().c_str());ImGui::End();
+        }
         ImGui::Render();ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         if(!pending_window_capture.empty()) {
             PerfScope capture(&performance,PerfPhase::capture);
@@ -1718,12 +1827,42 @@ struct App {
         } else pacer.wait(settings.refresh_rate);
         if(!playing) apply_settings();
     }
+    std::array<int,4> covered_area{};
+    bool scene_covers=false; // The path traced view hides the original picture.
     void display_game(bool wait=true) {
+        if(auto* scene=renderer->scene_capture()) {
+            const auto [x,y,width,height]=renderer->image_rectangle();
+            // The settings panel belongs to the original window, so show that instead.
+            // Fast loading flips far above the display rate. Show only some of it.
+            if(!wait && !show_settings && SDL_GetTicksNS()-last_frame<33000000) {scene->discard();return;}
+            const bool allowed=!show_settings && pending_window_capture.empty() && width>0 && height>0 && !(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED);
+            if(allowed) {scene->image_rectangle(x,y,width,height);scene->vsync(settings.vsync);}
+            const bool covered=scene->present(renderer->overlay(),allowed);
+            // Redraw the window around the view once, so no old notices remain beside it.
+            const std::array<int,4> area{int(x),int(y),int(width),int(height)};
+            if(covered && (!scene_covers || area!=covered_area)) {scene_covers=true;covered_area=area;if(renderer->display()) {settings_interface(SDL_GetWindowDisplayScale(window));renderer->present(false,false);}}
+            scene_covers=covered;
+            if(covered) {frame_presented();return;}
+        } else scene_covers=false;
         if(renderer->display(wait)) {
             settings_interface(SDL_GetWindowDisplayScale(window));
             if(renderer->present(settings.vsync,wait)) frame_presented();
         }
     }
+    const Memory* game_memory=nullptr;
+    // Reads the course and its weather. Anything out of range leaves them unknown.
+    RemixRace current_race() const {
+        RemixRace race;if(!game_memory) return race;
+        const auto word=[&](std::uint32_t address) {
+            std::uint32_t value=RemixRace::unknown;
+            if(const auto* bytes=game_memory->try_access(address,4)) std::memcpy(&value,bytes,4);
+            return value;
+        };
+        const auto track=word(0x48A150),weather=word(0x4B9BF4);
+        if(track<30 && weather<=1) race={track,weather==1,word(0x4B9C00)==1};
+        return race;
+    }
+    SceneLights scene_lights;
     void game_flip() {
         const bool fast_loading=game && game->fast_loading();
         auto now=SDL_GetTicksNS();source_pacer.due(settings.refresh_rate,now);
@@ -1741,6 +1880,12 @@ struct App {
                 if(benchmark_frames.size()<benchmark_capacity) benchmark_frames.push_back(now);else ++benchmark_dropped;
             }
         }
+        auto vehicles=std::move(scene_lights.vehicles);scene_lights.vehicles.clear();
+        if(auto* scene=renderer->scene_capture()) {
+            scene->race(current_race());if(game_memory) fixed_lights(*game_memory,vehicles);
+            scene->lights(std::move(vehicles));
+        }
+        if(auto* scene=renderer->scene_capture()) renderer->overlay_whole(!scene->prepare() && scene->ready());
         renderer->publish_frame();source_pacer.advance();
         game_rate.sample(now);
         if(!first_source) first_source=now;last_source=now;
@@ -1753,7 +1898,23 @@ struct App {
         } else display_game();
         if(!launch && running) apply_settings();
     }
+    // A failed start turns the setting off and leaves the original renderer running.
+    void configure_remix(bool enabled) {
+        if(enabled) remix_error.clear();
+        if(enabled && !remix) try {
+            auto* handle=SDL_GetPointerProperty(SDL_GetWindowProperties(window),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr);
+            const auto* base=SDL_GetBasePath();
+            remix=std::make_unique<Remix>(handle,(base?utf8_path(base):std::filesystem::path())/"remix");
+        } catch(const std::exception& error) {
+            log_message(error.what());diagnostic_record("{\"type\":\"remix_error\",\"message\":"+json(error.what())+'}');
+            remix_error=error.what();enabled=settings.rtx_remix=false;settings_dirty=true;
+        }
+        if(!enabled && remix) remix->hide();
+        if(remix) remix->options(settings.remix_options());
+        renderer->scene_capture(enabled?remix.get():nullptr);scene_lights.enabled=enabled;scene_lights.all_around=settings.rtx_all_around;
+    }
     void configure_enhancements() {
+        configure_remix(settings.rtx_remix);
         if(settings.antialiasing>=4 && !renderer->supports_msaa(1U<<(settings.antialiasing-3))) {
             log_message(std::format("MSAA {}x is unavailable on this graphics device. Antialiasing has been set to Off.",1U<<(settings.antialiasing-3)));
             settings.antialiasing=0;settings_dirty=true;
@@ -1768,9 +1929,10 @@ struct App {
         settings_pending=false;
         if(display_changed) {renderer->refresh_display();display_changed=false;}
         const auto apply=[&](const Preferences& selected) {
+            configure_remix(selected.rtx_remix && settings.rtx_remix);
             renderer->configure(selected.resolution_scale,selected.antialiasing,selected.anisotropy,
                 unsigned(selected.ambient_occlusion),selected.ambient_occlusion_strength/100.0f,selected.hdr_options());
-            if(game) game->settings({selected.aspect_ratio!=0,selected.aspect_ratio==2,selected.motion_blur,
+            if(game) game->settings({selected.aspect_ratio!=0,selected.aspect_ratio==2,selected.motion_blur && !selected.rtx_remix,
                 selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),settings.loop_track,unsigned(selected.resolution_scale)});
             renderer->clean_hud(selected.clean_hud);renderer->aspect_ratio(selected.aspect());
         };
@@ -1781,7 +1943,7 @@ struct App {
                 &Preferences::ambient_occlusion,&Preferences::ambient_occlusion_strength,&Preferences::aspect_ratio,&Preferences::draw_distance,&Preferences::camera_fov,
                 &Preferences::hdr_paper_white,&Preferences::hdr_peak})
                 settings.*member=applied_settings.*member;
-            for(auto member:{&Preferences::motion_blur,&Preferences::skip_intro,&Preferences::fast_load,&Preferences::clean_hud,&Preferences::hdr})
+            for(auto member:{&Preferences::motion_blur,&Preferences::skip_intro,&Preferences::fast_load,&Preferences::clean_hud,&Preferences::hdr,&Preferences::rtx_remix})
                 settings.*member=applied_settings.*member;
             settings_dirty=true;log_message(std::string("Settings change could not be applied: ")+error.what());
         }
@@ -1807,7 +1969,7 @@ struct App {
         XboxHost host{renderer.get(),input.get(),[&]{return poll_game();},[&]{game_flip();}};
         host.storage_root=storage_override;
         host.widescreen=active_widescreen;
-        host.ultrawide=active_aspect_ratio==2;host.motion_blur=active_motion_blur;
+        host.ultrawide=active_aspect_ratio==2;host.motion_blur=active_motion_blur && !settings.rtx_remix;
         host.skip_intro=settings.skip_intro;host.fast_load=settings.fast_load;host.clean_hud=settings.clean_hud;host.draw_distance=unsigned(settings.draw_distance);
         host.camera_fov=unsigned(settings.camera_fov);host.resolution_scale=unsigned(active_scale);
         // The original game reads the language once at start-up, and only for a European executable.
@@ -1817,7 +1979,7 @@ struct App {
         host.mods_root=mods_root;host.enabled_mods=settings.enabled_mods;
         host.loop_track=settings.loop_track;
         host.music_loop_changed=[this](bool enabled) {settings.loop_track=enabled;settings_dirty=true;save_settings();};
-        host.achievements=&achievements;
+        host.achievements=&achievements;host.scene_lights=&scene_lights;
         host.script_output=[this](const ScriptResult& output) {receive_script_output(output);};
         host.performance=&performance;
         host.trace_io=trace_io;
@@ -1826,8 +1988,8 @@ struct App {
         xbox.output_gain(settings.output_gain(focused));
         script_fov.reset();script_messages.clear();script_message_index=0;script_message_started=0;
         receive_script_output(xbox.startup_scripts());
-        struct Session {App& app;~Session(){app.stop_benchmark();app.stop_performance();app.game=nullptr;app.playing=false;app.show_settings=true;app.published_at=0;app.script_fov.reset();app.script_messages.clear();}} session{*this};
-        game=&xbox;playing=true;show_settings=false;cancel_bindings();frames=first_frame=last_frame=published_at=first_source=last_source=0;pacer={};source_pacer={};display_rate={};game_rate={};memory_snapshot="[]";
+        struct Session {App& app;~Session(){app.stop_benchmark();app.stop_performance();app.game=nullptr;app.game_memory=nullptr;app.playing=false;app.show_settings=true;app.published_at=0;app.script_fov.reset();app.script_messages.clear();}} session{*this};
+        game=&xbox;game_memory=&memory;playing=true;show_settings=false;cancel_bindings();frames=first_frame=last_frame=published_at=first_source=last_source=0;pacer={};source_pacer={};display_rate={};game_rate={};memory_snapshot="[]";
         auto result=xbox.run(0);
         if(launch && running) {
             if(result.boundary.find("Native window closed")!=std::string::npos) result.boundary="Game restart requested";

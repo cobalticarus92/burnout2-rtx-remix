@@ -23,6 +23,7 @@ inline constexpr bool render_debug_layer=true;
 inline constexpr bool render_debug_layer=false;
 #endif
 struct MotionCamera;
+class Remix;
 struct ModFile;
 struct Image {
     std::uint32_t width, height;
@@ -87,6 +88,7 @@ struct RenderState {
     std::array<std::uint32_t, 2> final_inputs{}, final_factors{};
     std::uint32_t fog_color = 0;
     bool fog_enable = false;
+    bool over_scene = false; // Drawn over a path traced scene instead of being part of it.
     std::uint32_t fog_mode = 0x2601;
     std::array<float,2> fog_parameters{};
 };
@@ -177,6 +179,12 @@ public:
     bool needs_motion_camera() const;
     void visibility(const Visibility*) noexcept; // Exclude presentation-only draws from original sample counts.
     void publish_frame(); // Snapshot a completed game frame.
+    void scene_capture(Remix*); // Feeds scene draws to a path tracer and separates the interface. Configure afterwards.
+    Remix* scene_capture() const;
+    std::array<std::uint32_t,2> image_extent() const; // Original size of the presentation image.
+    void overlay_whole(bool); // The next published frame supplies its complete picture as the overlay.
+    const Image* overlay(); // Latest separated interface with straight alpha; null when none is known.
+    std::array<int,4> image_rectangle() const; // Where display() places the image, in client pixels.
     bool display(bool wait = true); // Scale the main image when a window buffer is available.
     bool wait_frame(unsigned timeout_ms); // Acquire one presentation slot, with a bounded wait.
     bool present(bool vsync,bool wait = true);

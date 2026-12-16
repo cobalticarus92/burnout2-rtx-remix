@@ -533,6 +533,34 @@ public:
             const auto object=read_reg(ZYDIS_REGISTER_ESI);
             body << "    if(cpu.achievements || cpu.script_events) b2::" << observer << "(cpu,memory," << object << ");\n";
         }
+        if(instruction.address==0xA3174 || instruction.address==0xA377E) {
+            // Both functions place the glows of one car: A3150 those of a racer,
+            // whose world matrix its own method has just returned in EAX, and
+            // A3760 those of a traffic car, which starts with its matrix.
+            const bool traffic=instruction.address==0xA377E;
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(traffic?"8B7508":"8B7D08")) throw std::runtime_error("Vehicle light signature changed");
+            const auto frame=read_reg(ZYDIS_REGISTER_EBP),matrix=read_reg(ZYDIS_REGISTER_EAX);
+            body << "    if(cpu.scene_lights) {const auto vehicle=memory.load<std::uint32_t>(" << frame << "+8U);b2::title_vehicle_lights(cpu,memory,vehicle," << (traffic?std::string("vehicle"):std::string(matrix)) << ',' << (traffic?"true":"false") << ");}\n";
+        }
+        if(instruction.address==0x90E11 || instruction.address==0x91771) {
+            // Both scenery passes have just copied the six planes of their camera
+            // (normal and distance; a box is left out when n.p > d at every corner).
+            // Path tracing needs what is behind the camera as well.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="8B461C") throw std::runtime_error("Scenery plane copy signature changed");
+            const auto manager=read_reg(ZYDIS_REGISTER_ESI);
+            body << "    if(cpu.scene_lights && b2::title_all_around(cpu)) for(std::uint32_t plane=0;plane<6;++plane) ram.store<std::uint32_t>(" << manager << "+0x128U+plane*16U,0x4E6E6B28U);\n";
+        }
+        if(instruction.address==0x840FD) {
+            // 840F0 tests the sphere of a vehicle against the camera: 0 outside,
+            // 1 across an edge, 2 inside. EDI holds the answer.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="BE06000000") throw std::runtime_error("Vehicle visibility signature changed");
+            used.insert(7);dirty.insert(7);
+            body << "    if(cpu.scene_lights && b2::title_all_around(cpu)) {edi=1U;goto " << label(0x84140) << ";}\n";
+        }
+        if(instruction.address==0xA6E04 || instruction.address==0xA7302) {
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(instruction.address==0xA6E04?"A1B03E4400":"5B")) throw std::runtime_error("Reflection pass signature changed");
+            body << "    if(cpu.scene_lights) b2::title_reflecting(cpu," << (instruction.address==0xA6E04?"true":"false") << ");\n";
+        }
         if(instruction.address==0x84260) {
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="C7473801000000") throw std::runtime_error("Race finish transition signature changed");
             // 84250 commits finished at racer+38. Observe its 0 -> 1 edge,
@@ -762,6 +790,9 @@ public:
             // The traffic renderer recomputes both linear LOD thresholds from
             // the camera each pass. Scale those, not the shared vehicle state.
             body << "    if(cpu.draw_distance>1) for(const auto offset:{0x2E280U,0x2E284U}) ram.store<std::uint32_t>(ecx+offset,std::bit_cast<std::uint32_t>(std::bit_cast<float>(ram.load<std::uint32_t>(ecx+offset))*cpu.draw_distance));\n";
+            // Path traced traffic keeps its best model and its reflective paint at any
+            // distance: both change with these thresholds, and a swap shows on a solid car.
+            body << "    if(cpu.scene_lights && b2::title_full_traffic(cpu)) for(const auto offset:{0x2E280U,0x2E284U}) ram.store<std::uint32_t>(ecx+offset,0x49742400U);\n";
         }
         if(instruction.address==0x9BA2C) {
             (void)read_reg(ZYDIS_REGISTER_ECX);
@@ -1409,6 +1440,7 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         emitter.labels.insert(gate.address);emitter.labels.insert(gate.target);
     }
     if(function.instructions.contains(0x11036)) emitter.labels.insert(0x11144);
+    if(function.instructions.contains(0x840FD)) emitter.labels.insert(0x84140);
     for(const auto& [address,bytes]:outline_operands) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
             throw std::runtime_error("Outline offset operand signature changed");

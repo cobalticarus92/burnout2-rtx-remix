@@ -116,6 +116,7 @@ struct Cpu {
     Achievements* achievements = nullptr;
     unsigned camera_fov = 100; // Percentage of the original vertical field of view.
     class ScriptEvents* script_events = nullptr;
+    struct SceneLights* scene_lights = nullptr; // Car lights for the path tracer.
 };
 
 class NativeBoundary : public std::runtime_error {
@@ -169,6 +170,10 @@ void title_race_finish(Cpu&,Memory&,std::uint32_t racer);
 void title_starting_boost(Cpu&,Memory&,std::uint32_t vehicle);
 void title_burnout_chain(Cpu&,Memory&,std::uint32_t boost,std::uint32_t racer);
 void title_time_attack_lap(Cpu&,Memory&,std::uint32_t session,std::uint32_t time_bits);
+bool title_all_around(const Cpu&);
+bool title_full_traffic(const Cpu&);
+void title_reflecting(Cpu&,bool);
+void title_vehicle_lights(Cpu&,Memory&,std::uint32_t vehicle,std::uint32_t matrix,bool traffic);
 std::uint32_t read_port(Cpu&,std::uint16_t,unsigned);
 void write_port(Cpu&,std::uint16_t,unsigned,std::uint32_t);
 

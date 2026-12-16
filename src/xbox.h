@@ -42,6 +42,7 @@ struct XboxHost {
     bool loop_track=false;
     std::function<void(bool)> music_loop_changed;
     Achievements* achievements=nullptr;
+    struct SceneLights* scene_lights=nullptr;
     std::function<void(const ScriptResult&)> script_output;
 };
 struct BootIo {

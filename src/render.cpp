@@ -623,6 +623,75 @@ struct Renderer::Impl {
     bool frame_acquired=false,allow_tearing=false;
     ComPtr<ID3D11RenderTargetView> window_view;
     ComPtr<ID3D11VertexShader> display_vs;
+    // The separated interface, read back a frame later so the CPU never waits.
+    struct Overlay {
+        ComPtr<ID3D11PixelShader> shader;
+        ComPtr<ID3D11Texture2D> image;ComPtr<ID3D11RenderTargetView> target;
+        std::array<ComPtr<ID3D11Texture2D>,3> staging;ComPtr<ID3D11Texture2D> whole_staging;
+        unsigned width=0,height=0,next=0,queued=0,missing=0;
+        Image pixels{};bool valid=false,whole=false;
+    } overlay;
+    Remix* scene=nullptr;
+    // A frame that is not path traced shows its whole picture, without delay.
+    void capture_whole() {
+        auto& o=overlay;auto& main=targets.at(0);resolve(main);
+        D3D11_TEXTURE2D_DESC description{};main.image->GetDesc(&description);
+        D3D11_TEXTURE2D_DESC held{};if(o.whole_staging) o.whole_staging->GetDesc(&held);
+        if(held.Width!=description.Width || held.Height!=description.Height) {
+            description.BindFlags=description.MiscFlags=0;description.Usage=D3D11_USAGE_STAGING;description.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            checked(device->CreateTexture2D(&description,nullptr,o.whole_staging.ReleaseAndGetAddressOf()),"Picture readback");
+        }
+        context->CopyResource(o.whole_staging.Get(),main.image.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};checked(context->Map(o.whole_staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Picture readback");
+        o.pixels.width=description.Width;o.pixels.height=description.Height;o.pixels.rgba.resize(std::size_t(description.Width)*description.Height*4);
+        for(unsigned y=0;y<description.Height;++y) {
+            auto* row=o.pixels.rgba.data()+std::size_t(y)*description.Width*4;
+            std::memcpy(row,static_cast<const std::byte*>(mapped.pData)+std::size_t(y)*mapped.RowPitch,std::size_t(description.Width)*4);
+            for(unsigned x=0;x<description.Width;++x) row[x*4+3]=std::byte{255};
+        }
+        context->Unmap(o.whole_staging.Get(),0);o.valid=true;o.queued=0;o.missing=0;
+    }
+    void capture_overlay() {
+        auto& o=overlay;
+        const bool separated=layers && layers->valid() && layer_target==presentation_target;
+        // Frames without a separable interface keep the last one briefly.
+        if(!separated) {if(++o.missing>6) o.valid=false;}
+        else {
+            o.missing=0;const auto& images=layers->resolved();
+            D3D11_TEXTURE2D_DESC description{};images.textures[1]->GetDesc(&description);
+            if(!o.shader) {const auto code=shader(ShaderKind::overlay_extract);checked(device->CreatePixelShader(code.data(),code.size(),nullptr,&o.shader),"Interface separation shader");}
+            if(o.width!=description.Width || o.height!=description.Height) {
+                o.width=description.Width;o.height=description.Height;o.queued=o.next=0;o.valid=false;
+                description.Format=DXGI_FORMAT_R8G8B8A8_UNORM;description.BindFlags=D3D11_BIND_RENDER_TARGET;description.SampleDesc.Count=1;
+                checked(device->CreateTexture2D(&description,nullptr,o.image.ReleaseAndGetAddressOf()),"Separated interface");
+                checked(device->CreateRenderTargetView(o.image.Get(),nullptr,o.target.ReleaseAndGetAddressOf()),"Separated interface target");
+                description.BindFlags=0;description.Usage=D3D11_USAGE_STAGING;description.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                for(auto& staging:o.staging) checked(device->CreateTexture2D(&description,nullptr,staging.ReleaseAndGetAddressOf()),"Separated interface readback");
+            }
+            unbind_textures();auto output=o.target.Get();context->OMSetRenderTargets(1,&output,nullptr);
+            const D3D11_VIEWPORT viewport{0,0,float(o.width),float(o.height),0,1};context->RSSetViewports(1,&viewport);
+            context->RSSetState(display_raster.Get());context->OMSetDepthStencilState(display_depth.Get(),0);context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+            context->IASetInputLayout(nullptr);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(display_vs.Get(),nullptr,0);context->GSSetShader(nullptr,nullptr,0);context->PSSetShader(o.shader.Get(),nullptr,0);
+            std::array<ID3D11ShaderResourceView*,2> views{images.views[1].Get(),images.views[2].Get()};
+            context->PSSetShaderResources(0,2,views.data());context->Draw(3,0);unbind_textures();
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            context->CopyResource(o.staging[o.next].Get(),o.image.Get());o.next=(o.next+1)%o.staging.size();
+            o.queued=std::min(o.queued+1,unsigned(o.staging.size()));bound.valid=false;select_target(current_target);
+        }
+        while(o.queued) {
+            auto* staging=o.staging[(o.next+o.staging.size()-o.queued)%o.staging.size()].Get();
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            // Only a full queue waits; its oldest copy would otherwise be overwritten.
+            const auto result=context->Map(staging,0,D3D11_MAP_READ,o.queued==o.staging.size()?0:D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
+            if(result==DXGI_ERROR_WAS_STILL_DRAWING) break;
+            checked(result,"Separated interface");
+            o.pixels.width=o.width;o.pixels.height=o.height;o.pixels.rgba.resize(std::size_t(o.width)*o.height*4);
+            for(unsigned y=0;y<o.height;++y)
+                std::memcpy(o.pixels.rgba.data()+std::size_t(y)*o.width*4,static_cast<const std::byte*>(mapped.pData)+std::size_t(y)*mapped.RowPitch,std::size_t(o.width)*4);
+            context->Unmap(staging,0);--o.queued;o.valid=o.missing<=6;
+        }
+    }
     ComPtr<ID3D11PixelShader> display_ps;
     ComPtr<ID3D11SamplerState> display_sampler;
     ComPtr<ID3D11RasterizerState> display_raster;
@@ -1510,7 +1579,7 @@ void Renderer::configure(unsigned scale,unsigned quality,unsigned anisotropy,uns
     const bool hdr=hdr_settings.enabled && (!r.window || r.hdr_output.available);
     const auto samples=quality>=4?1U<<(quality-3):1U;
     if(samples>1 && !supports_msaa(samples)) throw std::runtime_error(std::format("MSAA {}x is unavailable on this graphics device.",samples));
-    if(scale==r.resolution_scale && quality==r.antialiasing_quality && ao==r.ao_quality && hdr==bool(r.hdr) &&
+    if(scale==r.resolution_scale && quality==r.antialiasing_quality && ao==r.ao_quality && hdr==bool(r.hdr) && bool(r.layers)==(ao || hdr || r.scene) &&
        (!r.antialiasing || r.antialiasing->bytes()==std::size_t(r.targets.at(0).width)*r.targets.at(0).height*scale*scale*4) &&
        (!r.ambient_occlusion || r.ambient_occlusion->bytes()==std::size_t(r.targets.at(0).width)*r.targets.at(0).height*scale*scale*20) &&
        (!r.hdr || r.hdr->bytes()==std::size_t(r.targets.at(0).width)*r.targets.at(0).height*scale*scale*8)) {
@@ -1538,7 +1607,7 @@ void Renderer::configure(unsigned scale,unsigned quality,unsigned anisotropy,uns
         if(ao) required+=std::size_t(width)*height*20;
         if(hdr) required+=std::size_t(width)*height*8;
         if(required>r.target_limit) throw std::runtime_error("Render targets exceed the adapter budget; reduce resolution or MSAA.");
-        if(ao || hdr) {
+        if(ao || hdr || r.scene) {
             r.prepare_layer_shaders();
             layers=std::make_unique<FrameLayers>(r.device.Get(),r.context.Get(),width,height,samples,r.stats.shader_compilations,true);
             if(layers->bytes()>r.target_limit-required) throw std::runtime_error("Presentation layers exceed the render-target budget.");
@@ -1578,6 +1647,7 @@ void Renderer::publish_frame() {
     auto& r=*impl_;
     PerfScope timing(r.profile,PerfPhase::publish);
     if(r.recording || !r.ended) throw std::runtime_error("Publish a completed game frame");
+    if(r.scene && r.window) {if(r.overlay.whole) r.capture_whole();else r.capture_overlay();}
     {GpuSpan gpu(r.gpu_meter.get(),2);
         auto& main=r.targets.at(0);r.resolve(main);
         ID3D11ShaderResourceView* view=main.texture_view.Get();
@@ -1620,6 +1690,26 @@ bool Renderer::wait_frame(unsigned timeout_ms) {
     if(!r.window) throw std::runtime_error("A window is required for presentation pacing");
 #endif
     r.frame_acquired=true;return true;
+}
+void Renderer::scene_capture(Remix* scene) {impl_->scene=scene;impl_->overlay.valid=false;}
+Remix* Renderer::scene_capture() const {return impl_->scene;}
+std::array<std::uint32_t,2> Renderer::image_extent() const {const auto& main=impl_->targets.at(0);return {main.width,main.height};}
+void Renderer::overlay_whole(bool whole) {
+    auto& o=impl_->overlay;if(o.whole==whole) return;
+    o.whole=whole;o.valid=false;o.queued=0;
+}
+const Image* Renderer::overlay() {const auto& o=impl_->overlay;return o.valid?&o.pixels:nullptr;}
+std::array<int,4> Renderer::image_rectangle() const {
+    const auto& r=*impl_;int width=0,height=0;
+#ifdef _WIN32
+    RECT client{};if(!r.window || !GetClientRect(r.window,&client)) return {};
+    width=client.right;height=client.bottom;
+#endif
+    const auto& main=r.targets.at(0);
+    const auto display_width=r.display_aspect>0?main.height*r.display_aspect:float(main.width);
+    const auto scale=std::min(float(width)/display_width,float(height)/main.height);
+    const auto w=int(std::lround(display_width*scale)),h=int(std::lround(main.height*scale));
+    return {(width-w)/2,(height-h)/2,w,h};
 }
 bool Renderer::display(bool wait) {
     auto& r=*impl_;
@@ -2498,8 +2588,9 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         if(r.ao_scene_only && state.depth_write) r.ao_scene_depth=true;
         // Menu/video backgrounds can be opaque screen-space copies without
         // depth. Keep those copies in the scene before the following UI suffix.
+        const bool traced=r.scene && screen && state.depth_test && !state.over_scene; // Smoke, sparks and flares are path traced.
         const bool scene=(!screen && state.depth_test) || (screen && !state.blend && !state.alpha_test &&
-            (state.color_mask&0x10101U)==0x10101U);
+            (state.color_mask&0x10101U)==0x10101U) || traced;
         if(scene) r.layer_scene=true;
         if(screen && !state.depth_test && simple==1 && state.textures[0] && r.textures[state.textures[0]].white_mask)
             r.layer_scene=true;
@@ -2526,7 +2617,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
             r.layers->begin(r.target.Get(),view,target.uniform_alpha);bound.valid=false;
             if(r.ambient_occlusion && r.ao_scene_depth) r.ambient_occlusion->capture_depth(target.depth_texture.Get());
         }}
-        else {
+        else if(!(traced && r.layers->valid())) { // Rain already separated stays, whatever is traced after it.
             r.layers->invalidate();
             // Once an unseparated overlay changes colour, its image no longer
             // matches the scene depth. A later UI suffix cannot restore that.

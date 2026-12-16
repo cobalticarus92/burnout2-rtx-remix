@@ -13,6 +13,10 @@ See [LICENSE](LICENSE) for the full license text. Releases up to and including
 The corresponding source of each release is available at its matching v* tag in
 https://github.com/timftw21/burnout2-recompilation.
 
+This is a modified version of that project. The RTX Remix integration was added
+in December 2026, after release 1.17.1. The RTX Remix Plus runtime it needs is
+a separate download under its own licenses and is not part of this repository.
+
 The license covers only project material for which the b2_recomp contributors
 hold the necessary rights. It does not grant rights to any Xbox SDK component,
 game executable, game asset, captured game output, trademark, or other

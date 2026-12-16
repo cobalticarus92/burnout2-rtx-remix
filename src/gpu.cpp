@@ -1,4 +1,5 @@
 #include "gpu.h"
+#include "remix.h"
 #include "texture_packs.h"
 #include "ui_art.h"
 #include "shaders.h"
@@ -72,8 +73,11 @@ struct Gpu::Impl {
     Surface* active_surface=nullptr;
     std::uint64_t surface_revision=0;
     std::map<std::array<std::uint32_t,4>,Surface> targets;
-    struct Texture {std::uint32_t identifier;std::uint64_t size,captured=0;bool ui_art=false;};
+    struct Texture {std::uint32_t identifier;std::uint64_t size,captured=0;bool ui_art=false;std::uint64_t serial=0;};
     std::map<std::array<std::uint32_t,5>,Texture> textures;
+    // Guest storage of the textures bound by the current draw.
+    std::array<TextureData,4> stage_sources{};
+    std::array<std::uint64_t,4> stage_serials{};
     struct Cubemap {std::uint32_t identifier;std::array<std::uint64_t,6> revisions;std::uint64_t size;};
     std::map<std::array<std::uint32_t,5>,Cubemap> cubemaps;
     struct Fence {
@@ -298,6 +302,12 @@ struct Gpu::Impl {
             Bytes(static_cast<const std::byte*>(memory.access(address,static_cast<std::size_t>(size))),static_cast<std::size_t>(size)),
             mips,linear?pitch:0,cube,depth};
             found=textures.emplace(key,Texture{renderer.upload(source),size,0,ui_art_candidate(source)}).first;
+            static std::uint64_t serial=0;found->second.serial=++serial;
+        }
+        if(!cube && depth==1 && renderer.scene_capture()) {
+            stage_sources[stage]={width,height,static_cast<TextureFormat>(code),
+                Bytes(static_cast<const std::byte*>(memory.access(address,static_cast<std::size_t>(size))),static_cast<std::size_t>(size)),mips,linear?pitch:0};
+            stage_serials[stage]=found->second.serial;
         }
         if(!capture_directory.empty() && found->second.captured!=capture_serial) {
             found->second.captured=capture_serial;
@@ -312,7 +322,7 @@ struct Gpu::Impl {
         return found->second.identifier;
     }
     RenderState state(ProgramView& view) {
-        RenderState s;
+        RenderState s;stage_serials={};
         s.coverage=coverage;
         const auto horizontal=reg(0x200),vertical=reg(0x204);
         s.scissor_test=true;s.scissor={std::int32_t(horizontal&0xFFFF),std::int32_t(vertical&0xFFFF),
@@ -422,6 +432,19 @@ struct Gpu::Impl {
         draw.layout=prepared_layout;draw.bindings=renderer.prepare(draw.state);
         if(!capture_directory.empty()) capture_draw(first,draw,shader,elements);
         draw.indices.assign(elements.begin(),elements.end());
+        if(auto* remix=renderer.scene_capture();remix && !overlay_target) {
+            // Reflection maps and other offscreen passes are not part of the view.
+            const auto main=renderer.image_extent();
+            if(active_surface->width==main[0] && active_surface->height==main[1]) {
+                std::array<std::uint32_t,16> addresses{};
+                for(unsigned i=0;i<draw.stream_count;++i) addresses[i]=bases[i]+first*strides[i];
+                RemixDraw scene{draw.state,constants,mode==2?&program:nullptr,mode==2?draw_program:0,layout,
+                    std::span<const VertexStream>(draw.streams).first(draw.stream_count),
+                    std::span<const std::uint32_t>(addresses).first(inlined?0:draw.stream_count),draw.current,count,elements,{}};
+                for(unsigned i=0;i<4;++i) if(stage_serials[i]) scene.textures[i]={&stage_sources[i],stage_serials[i]};
+                draw.state.over_scene=remix->draw(scene);
+            }
+        }
         if(draw.state.color_mask) {active_surface->revision=++surface_revision;active_surface->color_cleared=false;}
         if(++draw_count==draws.size()) flush();
     }

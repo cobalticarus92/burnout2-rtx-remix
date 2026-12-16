@@ -606,6 +606,7 @@ struct Xbox::State {
         cpu.game_timing=host.renderer?&game_timing:nullptr;
         cpu.presentation=host.renderer?&presentation:nullptr;
         cpu.achievements=host.achievements;
+        cpu.scene_lights=host.scene_lights;
         cpu.script_events=script_runtime?&script_runtime->events():nullptr;
         if(!host.imported_tracks.empty()) cpu.world_materials=&imported.materials;
         if(!world_storage.empty()) cpu.world_view=&world_view;
@@ -3750,6 +3751,7 @@ struct Xbox::State {
         result.cpu.kernel=nullptr; result.cpu.diagnostic=nullptr; result.cpu.clock=nullptr; result.cpu.preempt=nullptr; result.cpu.profile=nullptr;result.cpu.world_view=nullptr;result.cpu.hud_layout=nullptr;
         result.cpu.achievements=nullptr;
         result.cpu.script_events=nullptr;
+        result.cpu.scene_lights=nullptr;
         diagnostic_guest(nullptr);
         return result;
     }

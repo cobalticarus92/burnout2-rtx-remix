@@ -378,6 +378,33 @@ checks passed from the installed game with an absolute non-English input path.
 The game declares UTF-8 startup encoding so those command-line paths stay intact.
 See research/build-time.txt for measurements and native validation.
 
+RTX Remix
+
+Windows builds can path trace races through RTX Remix Plus 2.2 or newer, using
+its C API 1.13 (third_party/remix/remix_c.h). Nothing links against the runtime:
+the game loads remix/d3d9.dll beside b2.exe when path tracing is first turned on.
+An older runtime, or NVIDIA's own, is refused with a message under the setting.
+The build copies resources/remix beside b2.exe; unpack the Remix Plus download
+for x64 games into that folder.
+
+src/remix.cpp     Reads the draws of a race before they are rasterized, sorts them
+                  into materials and sends meshes, textures, instances, lights,
+                  camera, sky and weather to the runtime. Also draws the original
+                  interface, rain and markers over its picture.
+src/lights.cpp    Reads car lights and fixed lamps from game memory.
+src/recompiler.cpp  Hooks, each checked against the original instruction: car lights
+                  (A3174, A377E), scenery and cars behind the camera (90E11, 91771,
+                  840FD), the reflection views (A6E04, A7302) and full traffic
+                  detail (9B3DC). They do nothing while path tracing is off.
+
+resources/remix/burnout2.conf holds the runtime settings the game depends on. An
+rtx.conf beside b2.exe is read after it and wins. resources/remix/weather holds one
+look per track: b2-TRACK.conf, and b2-TRACK-weather.conf for its bad weather.
+
+An empty file named diagnostics.on in the remix folder makes the game write
+remix/diagnostics.log (what it sent and what it left out, every 600 frames) and
+remix/slow-frames.log (where the time went in frames over 22 ms).
+
 Asset mods
 
 Installing texture packs
