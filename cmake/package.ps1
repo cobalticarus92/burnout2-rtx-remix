@@ -78,7 +78,7 @@ try {
     # Archive only committed Linux/macOS build inputs, instructions and license notices.
     $inputs = @(
         'Build.sh', 'Install.sh', 'Install.command', 'Install.desktop', 'Play.sh',
-        'CMakeLists.txt', 'CMakePresets.json', 'README.md', 'README-recompilation.md', 'BUILDING.txt',
+        'CMakeLists.txt', 'CMakePresets.json', 'README.md', 'README-recompilation.md', 'INSTALL-RTX-REMIX.md', 'BUILDING.txt',
         'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.txt', 'third_party/lua-5.5.1.tar.gz',
         'cmake/target.h.in', 'cmake/kernel_names.h.in', 'cmake/cpu-seeds.txt.in', 'cmake/imgui-shaders.cmake',
         'cmake/linux.cmake', 'cmake/posix-dependencies.sh', 'cmake/vkd3d-copy-propagation.patch',

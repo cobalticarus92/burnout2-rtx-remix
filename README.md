@@ -13,30 +13,28 @@ Neither the runtime nor the game is included here.
 This is an experimental, unofficial fan project. It is not affiliated with the
 game's owners, NVIDIA, the Remix Plus team or the author of the recompilation.
 
-## What you need
-
-- 64-bit Windows 10 or 11.
-- A ray tracing graphics card with a current driver. The mod has been tested only
-  on a GeForce RTX 4090.
-- **Remix Plus 2.2 or newer**, the download for x64 games. The mod was developed on 2.2.0.
-- **Your own copy** of the USA or European Xbox release, as an XISO disc image.
-- Room for a build: the game is compiled on your PC from your own disc.
+| | |
+| --- | --- |
+| ![Overtaking a tanker on the freeway by day, path traced](screenshots/rtx-freeway.jpg) | ![Rain at the airport at night, path traced](screenshots/rtx-airport.jpg) |
 
 ## Installing
 
-1. Download this repository (**Code → Download ZIP**) and extract it to a permanent
-   folder. Run **Install.cmd** and select your disc image. Setup downloads the
-   build tools that are missing and compiles the game, which can take a while the
-   first time. [BUILDING.txt](BUILDING.txt) has the details.
-2. Download `Remix_Plus_v2.2.1_for_x64_games.zip`, or the x64 file of a newer version, from the
-   [Remix Plus releases](https://github.com/RemixProjGroup/dxvk-remix/releases).
-3. Extract everything in it into `build\windows\Release\remix`, so that `d3d9.dll`
-   lies next to the `burnout2.conf` file and the `weather` folder already there.
-4. Start the game and press **F10**, or turn on **Path tracing** under
-   **Esc → Enhancements**. The first start prepares shaders, which can take several
-   minutes. The original picture stays on screen until they are ready.
+**[Full installation guide](INSTALL-RTX-REMIX.md)**, with the folder layout and fixes for common problems.
 
-The installer of the original recompilation does not contain this mod.
+You need 64-bit Windows 10 or 11, a ray tracing graphics card, and **your own copy**
+of the USA or European Xbox release as an XISO disc image. In short:
+
+1. Click **Code → Download ZIP**, extract it to a permanent folder, run
+   **Install.cmd** and select your disc image. The game is compiled on your PC.
+2. Download the file ending in `_for_x64_games.zip` from the
+   [Remix Plus releases](https://github.com/RemixProjGroup/dxvk-remix/releases),
+   version 2.2.1 or newer.
+3. Extract everything in it into `build\windows\Release\remix`. Not next to `b2.exe`.
+4. Start `build\windows\Release\b2.exe` and press **F10**. The first start prepares
+   shaders, which can take several minutes.
+
+The installer of the original recompilation does not contain this mod. The mod was
+developed on an RTX 4090 with Remix Plus 2.2.0 and has not been tested on other cards.
 
 If path tracing turns itself off, the reason is shown under the same setting.
 
