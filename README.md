@@ -8,7 +8,7 @@ lamps and reflections.
 
 **RTX Remix Plus 2.2 or newer is required.** NVIDIA's own RTX Remix runtime does
 not work, because the mod uses materials, sky and weather that only Remix Plus has.
-Neither the runtime nor the game is included here.
+Setup downloads it for you. Your own disc image of the game is needed too.
 
 This is an experimental, unofficial fan project. It is not affiliated with the
 game's owners, NVIDIA, the Remix Plus team or the author of the recompilation.
@@ -22,19 +22,18 @@ game's owners, NVIDIA, the Remix Plus team or the author of the recompilation.
 **[Full installation guide](INSTALL-RTX-REMIX.md)**, with the folder layout and fixes for common problems.
 
 You need 64-bit Windows 10 or 11, a ray tracing graphics card, and **your own copy**
-of the USA or European Xbox release as an XISO disc image. In short:
+of the USA or European Xbox release as an XISO disc image.
 
-1. Click **Code → Download ZIP**, extract it to a permanent folder, run
-   **Install.cmd** and select your disc image. The game is compiled on your PC.
-2. Download the file ending in `_for_x64_games.zip` from the
-   [Remix Plus releases](https://github.com/RemixProjGroup/dxvk-remix/releases),
-   version 2.2.1 or newer.
-3. Extract everything in it into `build\windows\Release\remix`. Not next to `b2.exe`.
-4. Start `build\windows\Release\b2.exe` and press **F10**. The first start prepares
-   shaders, which can take several minutes.
+1. Download **[Burnout2-RTX-Remix-Setup.exe](https://github.com/cobalticarus92/burnout2-rtx-remix/releases/latest/download/Burnout2-RTX-Remix-Setup.exe)**
+   from the [latest release](https://github.com/cobalticarus92/burnout2-rtx-remix/releases/latest) and run it.
+2. Select your disc image and click **Install**. Setup also downloads RTX Remix Plus
+   from its official release and checks it.
+3. Click **Play game**. The first start prepares shaders, which can take several
+   minutes. **F10** switches path tracing on and off.
 
-The installer of the original recompilation does not contain this mod. The mod was
-developed on an RTX 4090 with Remix Plus 2.2.0 and has not been tested on other cards.
+You can also [build it yourself](INSTALL-RTX-REMIX.md#option-2-building-it-yourself). The installer
+of the original recompilation does not contain this mod. The mod was developed on an
+RTX 4090 with Remix Plus 2.2.0 and has not been tested on other cards.
 
 If path tracing turns itself off, the reason is shown under the same setting.
 
