@@ -218,9 +218,9 @@ function Initialize-WindowsTools {
     $script:toolsRoot = Join-Path $buildRoot 'deps\windows'
     $vswhere = Find-Program 'vswhere.exe' @("${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe")
     if (!$vswhere) { $vswhere = Get-SetupDownload $windowsPackages.vswhere }
-    $visualStudio = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $visualStudio = & $vswhere -latest -products '*' -version '[17.14,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (!$visualStudio -or !(Find-WindowsSdk)) {
-        $existing = & $vswhere -latest -products '*' -version '[18.0,19.0)' -property installationPath
+        $existing = & $vswhere -latest -products '*' -version '[17.14,19.0)' -property installationPath
         $arguments = @('--passive', '--norestart', '--add', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '--add', 'Microsoft.VisualStudio.Component.Windows11SDK.26100')
         if ($existing) {
             $program = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
@@ -231,12 +231,15 @@ function Initialize-WindowsTools {
             $arguments += @('--wait', '--add', 'Microsoft.VisualStudio.Workload.VCTools')
         }
         Invoke-MicrosoftSetup $program $arguments
-        $visualStudio = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $visualStudio = & $vswhere -latest -products '*' -version '[17.14,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
         if (!$visualStudio -or !(Find-WindowsSdk)) { throw 'Microsoft setup did not finish installing C++ and the Windows SDK. Run Install.cmd again to retry.' }
     }
     $developerShell = Join-Path $visualStudio 'Common7\Tools\Launch-VsDevShell.ps1'
     if (!(Test-Path -LiteralPath $developerShell)) { throw 'The Microsoft C++ environment is incomplete. Repair its installation, then run Install.cmd again.' }
-    & $developerShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation -NoLogo
+    # Visual Studio 2022 has the same script without -NoLogo.
+    $quiet = @{}
+    if ((Get-Command $developerShell).Parameters.ContainsKey('NoLogo')) { $quiet.NoLogo = $true }
+    & $developerShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation @quiet
     $script:cmake = Find-Program 'cmake.exe' @("$env:ProgramFiles\CMake\bin\cmake.exe", "$visualStudio\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") ([version]'4.2.0')
     if (!$script:cmake) { $script:cmake = Get-PortableTool 'cmake' }
     $script:git = Find-Program 'git.exe' @("$env:ProgramFiles\Git\cmd\git.exe", "$visualStudio\Common7\IDE\CommonExtensions\Microsoft\TeamFoundation\Team Explorer\Git\cmd\git.exe") ([version]'2.20')

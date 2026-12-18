@@ -474,7 +474,7 @@ if(WIN32 AND B2_INSTALLER_PAYLOAD AND B2_INSTALLER_MANIFEST)
     target_compile_definitions(b2-setup PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE B2_VERSION="${PROJECT_VERSION}")
     target_compile_options(b2-setup PRIVATE /W4 /permissive- /utf-8)
     target_link_options(b2-setup PRIVATE /ENTRY:wmainCRTStartup)
-    target_link_libraries(b2-setup PRIVATE bcrypt cabinet shell32 ole32 comctl32 gdi32 user32 advapi32 uuid uxtheme dwmapi)
+    target_link_libraries(b2-setup PRIVATE bcrypt cabinet shell32 ole32 comctl32 gdi32 user32 advapi32 uuid uxtheme dwmapi winhttp)
     set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/installer.rc" APPEND PROPERTY OBJECT_DEPENDS
         "${B2_INSTALLER_PAYLOAD}" "${B2_INSTALLER_MANIFEST}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/b2.ico")
 endif()

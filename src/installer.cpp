@@ -1,6 +1,7 @@
 // Windows setup: installs the prebuilt game from its embedded cabinet, then
-// verifies the user's own disc image and prepares its game files. No tools or
-// dependencies are downloaded; the payload carries its own C++ runtime.
+// verifies the user's own disc image and prepares its game files. The payload
+// carries its own C++ runtime. RTX Remix Plus is not in Setup: it is downloaded
+// from its own release page and checked, unless its file lies beside Setup.
 #include "installation.h"
 #include "file.h"
 #include <Windows.h>
@@ -11,6 +12,7 @@
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <uxtheme.h>
+#include <winhttp.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -28,8 +30,17 @@
 
 using Microsoft::WRL::ComPtr;
 namespace {
-constexpr wchar_t title[]=L"Burnout 2 Recompilation";
-constexpr wchar_t registry[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Burnout2Recomp";
+// Its own name everywhere: the original recompilation may be installed as well.
+constexpr wchar_t title[]=L"Burnout 2 RTX Remix";
+constexpr wchar_t registry[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Burnout2RtxRemix";
+constexpr wchar_t shortcut_name[]=L"Burnout 2 RTX Remix.lnk";
+struct {
+    const wchar_t* name=L"Remix_Plus_v2.2.1_for_x64_games.zip";
+    const wchar_t* host=L"github.com";
+    const wchar_t* path=L"/RemixProjGroup/dxvk-remix/releases/download/remix-plus-2.2.1/Remix_Plus_v2.2.1_for_x64_games.zip";
+    std::uint64_t size=606335222;
+    std::string_view digest="748DCE376C4EE34E2F41251633036B75935109F77BFF926E504F3DBE1472FFA6",library="7668B12C33A45405BE52824C7301A1FDCE0B36F8445C0DE6228BD926E684C3BA"; // SHA-256 of the file, and of the d3d9.dll in it.
+} constexpr remix_plus;
 constexpr std::string_view marker="B2-INSTALL-V2",legacy_marker="B2-INSTALL-V1";
 constexpr COLORREF background=RGB(14,17,22),panel=RGB(20,24,30),field=RGB(28,33,41),border=RGB(49,59,71),
     text_color=RGB(237,240,245),muted=RGB(153,166,181),accent=RGB(255,126,48),accent_label=RGB(255,139,70),warning=RGB(240,119,104);
@@ -40,7 +51,7 @@ constexpr int buttons_top=status_panel.bottom+10,client_width=880,client_height=
 constexpr int form_left=form_panel.left+24,form_right=form_panel.right-24;
 constexpr int status_left=status_panel.left+16,status_right=status_panel.right-16;
 constexpr int checkbox_inset_x=12,checkbox_inset_y=4;
-constexpr std::array checkbox_rows{RECT{form_left,330,form_right,364},RECT{form_left,374,form_right,408}};
+constexpr std::array checkbox_rows{RECT{form_left,330,form_right,364},RECT{form_left,374,form_left+494,408},RECT{form_left+504,374,form_right,408}};
 struct Entry {std::filesystem::path path;std::uint64_t size;std::string digest;};
 struct State {
     std::mutex mutex;std::wstring phase=L"Choose your game image and installation folder.",error;
@@ -49,7 +60,7 @@ struct State {
     std::atomic_bool cancel=false;
     std::jthread worker;
 } state;
-HWND window=nullptr,source_edit=nullptr,destination_edit=nullptr,copy_check=nullptr,desktop_check=nullptr,install_button=nullptr,close_button=nullptr,progress_bar=nullptr;
+HWND window=nullptr,source_edit=nullptr,destination_edit=nullptr,remix_check=nullptr,copy_check=nullptr,desktop_check=nullptr,install_button=nullptr,close_button=nullptr,progress_bar=nullptr;
 std::vector<HWND> inputs;
 std::vector<std::pair<HWND,RECT>> controls;
 HFONT font=nullptr,heading=nullptr,font_small=nullptr;
@@ -85,6 +96,7 @@ b2::Bytes resource(unsigned id,HMODULE module=nullptr) {
     const auto handle=LoadResource(module,entry);checked(handle!=nullptr,"Cannot read Setup data");
     return {static_cast<const std::byte*>(LockResource(handle)),SizeofResource(module,entry)};
 }
+bool runtime_file(const std::filesystem::path& path) {return *path.begin()=="remix";}
 std::filesystem::path relative_path(std::string_view value,bool data=false) {
     const auto path=b2::utf8_path(value);
     if(path.empty() || path.is_absolute() || path.has_root_name() || value.find_first_of("\r\n\t:")!=std::string_view::npos)
@@ -208,20 +220,21 @@ void extract_payload(const std::filesystem::path& directory,const std::vector<En
         if(file.size()!=entry.size || b2::hash(file,0,file.size())!=entry.digest) throw std::runtime_error("Installed file failed verification: "+b2::path_text(entry.path));
     }
 }
-// The disabled-by-default Test Mod is built from the user's own disc by the
-// installed diagnostics tool, as source builds do; it is never part of Setup.
-void install_test_mod(const std::filesystem::path& root,const std::filesystem::path& disc) {
+void move_install_file(const std::filesystem::path& from,const std::filesystem::path& to) {
+    checked(MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"Cannot move an installation file");
+}
+// Runs a helper without a console and reports the last line it printed on failure.
+void run_tool(const std::filesystem::path& tool,const std::wstring& arguments,const std::filesystem::path& folder,std::string_view failure) {
     SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};HANDLE read=nullptr,write=nullptr;
-    checked(CreatePipe(&read,&write,&inherit,0)!=FALSE,"Cannot start the Test Mod installation");
+    checked(CreatePipe(&read,&write,&inherit,0)!=FALSE,"Cannot start "+b2::path_text(tool.filename()));
     struct Handles {HANDLE a,b;~Handles(){if(a) CloseHandle(a);if(b) CloseHandle(b);}} pipe{read,write};
     SetHandleInformation(read,HANDLE_FLAG_INHERIT,0);
     STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.dwFlags=STARTF_USESTDHANDLES;
     startup.hStdInput=INVALID_HANDLE_VALUE;startup.hStdOutput=write;startup.hStdError=write;
-    const auto tool=root/"b2-tool.exe";
-    std::wstring command=L"\""+tool.native()+L"\" install-modding-test \""+disc.native()+L"\" \""+(root/"mods").native()+L"\"";
+    std::wstring command=L"\""+tool.native()+L"\" "+arguments;
     PROCESS_INFORMATION process{};
-    checked(CreateProcessW(tool.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&startup,&process)!=FALSE,
-        "Cannot start the Test Mod installation");
+    checked(CreateProcessW(tool.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,folder.c_str(),&startup,&process)!=FALSE,
+        "Cannot start "+b2::path_text(tool.filename()));
     CloseHandle(process.hThread);CloseHandle(write);pipe.b=nullptr;
     std::string output;std::array<char,4096> buffer;DWORD count=0;
     while(ReadFile(read,buffer.data(),DWORD(buffer.size()),&count,nullptr) && count) {
@@ -230,8 +243,82 @@ void install_test_mod(const std::filesystem::path& root,const std::filesystem::p
     WaitForSingleObject(process.hProcess,INFINITE);DWORD code=1;GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);
     if(code!=0) {
         while(!output.empty() && (output.back()=='\n' || output.back()=='\r')) output.pop_back();
-        throw std::runtime_error("The optional Test Mod could not be installed: "+output.substr(output.find_last_of('\n')+1));
+        throw std::runtime_error(std::string(failure)+": "+output.substr(output.find_last_of('\n')+1));
     }
+}
+// One file over HTTPS. A dropped connection continues where it stopped.
+void download_remix(const std::filesystem::path& target) {
+    struct Handle {HINTERNET h=nullptr;~Handle(){if(h) WinHttpCloseHandle(h);}};
+    const auto output=CreateFileW(target.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    checked(output!=INVALID_HANDLE_VALUE,"Cannot save the RTX Remix Plus download");
+    struct Close {HANDLE h;~Close(){CloseHandle(h);}} close{output};
+    std::uint64_t received=0;std::vector<std::byte> buffer(1<<18);
+    for(unsigned failures=0;received<remix_plus.size;) try {
+        cancellation();
+        Handle session{WinHttpOpen(L"Burnout2-Setup",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0)};
+        checked(session.h!=nullptr,"Cannot open the network");WinHttpSetTimeouts(session.h,15000,15000,30000,30000);
+        Handle connection{WinHttpConnect(session.h,remix_plus.host,INTERNET_DEFAULT_HTTPS_PORT,0)};
+        checked(connection.h!=nullptr,"Cannot reach GitHub");
+        Handle request{WinHttpOpenRequest(connection.h,L"GET",remix_plus.path,nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE)};
+        checked(request.h!=nullptr,"Cannot reach GitHub");
+        const auto range=std::format(L"Range: bytes={}-",received);
+        checked(WinHttpSendRequest(request.h,received?range.c_str():WINHTTP_NO_ADDITIONAL_HEADERS,received?DWORD(range.size()):0,WINHTTP_NO_REQUEST_DATA,0,0,0) &&
+            WinHttpReceiveResponse(request.h,nullptr),"Cannot reach GitHub");
+        DWORD status=0,length=sizeof(status);
+        checked(WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&length,WINHTTP_NO_HEADER_INDEX),"Cannot read GitHub's answer");
+        if(status!=(received?206u:200u)) throw std::runtime_error(std::format("GitHub answered with status {}.",status));
+        while(received<remix_plus.size) {
+            cancellation();DWORD count=0,written=0;
+            checked(WinHttpReadData(request.h,buffer.data(),DWORD(buffer.size()),&count),"The download was interrupted");
+            if(!count) throw std::runtime_error("The download ended early.");
+            if(received+count>remix_plus.size) throw std::runtime_error("The download has an unexpected size.");
+            if(!WriteFile(output,buffer.data(),count,&written,nullptr) || written!=count) {failures=5;checked(false,"Cannot save the RTX Remix Plus download");}
+            received+=count;failures=0;
+            report(4,unsigned(received*90/remix_plus.size),std::format("Downloading RTX Remix Plus: {} of {} MB",received>>20,remix_plus.size>>20));
+        }
+    } catch(const std::exception&) {
+        cancellation();if(++failures>5) throw;
+        report(4,unsigned(received*90/remix_plus.size),"The connection was lost. Trying again...");
+        for(unsigned i=0;i<20*failures;++i) {cancellation();Sleep(100);}
+    }
+}
+// Puts the runtime into the staging folder and returns its files.
+std::vector<std::filesystem::path> install_remix(const std::filesystem::path& staging) {
+    const auto verified=[](const std::filesystem::path& path) {
+        report(4,91,"Checking RTX Remix Plus");
+        b2::File file(path);return file.size()==remix_plus.size && b2::hash(file,0,file.size())==remix_plus.digest;
+    };
+    report(4,0,"Getting RTX Remix Plus");
+    auto archive=module_path().parent_path()/remix_plus.name;
+    if(!std::filesystem::is_regular_file(archive) || !verified(archive)) {
+        archive=staging/"remix-plus.zip";download_remix(archive);
+        if(!verified(archive)) throw std::runtime_error("The download failed its SHA-256 check.");
+    }
+    cancellation();report(4,94,"Unpacking RTX Remix Plus");
+    const auto unpacked=staging/"remix-plus",target=staging/"remix";std::filesystem::create_directories(unpacked);
+    run_tool(known_folder(FOLDERID_System)/"tar.exe",L"-xf \""+archive.native()+L"\"",unpacked,"RTX Remix Plus could not be unpacked");
+    if(b2::File file(unpacked/"d3d9.dll");b2::hash(file,0,file.size())!=remix_plus.library) throw std::runtime_error("RTX Remix Plus was not unpacked completely.");
+    std::vector<std::filesystem::path> files;
+    for(const auto& item:std::filesystem::recursive_directory_iterator(unpacked)) if(item.is_regular_file()) {
+        const auto name=item.path().lexically_relative(unpacked);
+        if(std::filesystem::exists(target/name)) continue;
+        std::filesystem::create_directories((target/name).parent_path());move_install_file(item.path(),target/name);files.push_back("remix"/name);
+    }
+    return files;
+}
+// Only on the first installation: later the player's own choice stays.
+void enable_path_tracing(const std::filesystem::path& settings) {
+    std::string text;
+    {std::ifstream input(settings,std::ios::binary);text.assign(std::istreambuf_iterator<char>(input),{});}
+    if(text.starts_with("rtx_remix=") || text.find("\nrtx_remix=")!=std::string::npos) return;
+    if(!text.empty() && text.back()!='\n') text+='\n';
+    b2::write_text(settings,text+"rtx_remix=1\n",true);
+}
+// The disabled-by-default Test Mod is built from the user's own disc by the
+// installed diagnostics tool, as source builds do; it is never part of Setup.
+void install_test_mod(const std::filesystem::path& root,const std::filesystem::path& disc) {
+    const auto tool=root/"b2-tool.exe";
+    run_tool(tool,L"install-modding-test \""+disc.native()+L"\" \""+(root/"mods").native()+L"\"",root,"The optional Test Mod could not be installed");
 }
 void shortcut(const std::filesystem::path& destination,const std::filesystem::path& root) {
     ComPtr<IShellLinkW> link;checked_hr(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)),"Cannot create the game shortcut");
@@ -244,8 +331,8 @@ void shortcut(const std::filesystem::path& destination,const std::filesystem::pa
 void register_install(const std::filesystem::path& root,bool desktop) {
     checked_hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"Cannot initialize shortcuts");
     struct Com {~Com(){CoUninitialize();}} com;
-    shortcut(known_folder(FOLDERID_Programs)/L"Burnout 2 Recompilation.lnk",root);
-    if(desktop) shortcut(known_folder(FOLDERID_Desktop)/L"Burnout 2 Recompilation.lnk",root);
+    shortcut(known_folder(FOLDERID_Programs)/shortcut_name,root);
+    if(desktop) shortcut(known_folder(FOLDERID_Desktop)/shortcut_name,root);
     HKEY key=nullptr;const auto status=RegCreateKeyExW(HKEY_CURRENT_USER,registry,0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr);
     if(status!=ERROR_SUCCESS) {SetLastError(DWORD(status));checked(false,"Cannot register the uninstaller");}
     struct Key {HKEY key;~Key(){RegCloseKey(key);}} guard{key};
@@ -253,7 +340,7 @@ void register_install(const std::filesystem::path& root,bool desktop) {
         const auto error=RegSetValueExW(key,name,0,REG_SZ,reinterpret_cast<const BYTE*>(text.c_str()),DWORD((text.size()+1)*sizeof(wchar_t)));
         if(error!=ERROR_SUCCESS) {SetLastError(DWORD(error));checked(false,"Cannot register installation details");}
     };
-    value(L"DisplayName",title);value(L"DisplayVersion",b2::wide(B2_VERSION));value(L"Publisher",L"Burnout 2 recompilation project");
+    value(L"DisplayName",title);value(L"DisplayVersion",b2::wide(B2_VERSION));value(L"Publisher",L"Burnout 2 RTX Remix mod");
     value(L"InstallLocation",root.native());value(L"DisplayIcon",(root/"b2.exe").native());
     value(L"UninstallString",L"\""+(root/"Uninstall.exe").native()+L"\" --uninstall \""+root.native()+L"\"");
     const DWORD one=1;RegSetValueExW(key,L"NoModify",0,REG_DWORD,reinterpret_cast<const BYTE*>(&one),sizeof(one));
@@ -313,9 +400,6 @@ std::set<std::filesystem::path> owned_files(const std::filesystem::path& root,st
         files.erase(image);
     return files;
 }
-void move_install_file(const std::filesystem::path& from,const std::filesystem::path& to) {
-    checked(MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,"Cannot move an installation file");
-}
 // Each published file has left staging. Its previous version, if any, is in
 // backup. Both moves are exclusive and each step of recovery is restartable.
 void rollback_install(const std::filesystem::path& root,const std::filesystem::path& staging,const std::vector<Entry>& entries) {
@@ -330,7 +414,7 @@ void rollback_install(const std::filesystem::path& root,const std::filesystem::p
         const auto name=line.substr(0,tab);
         const auto file=name=="data/local/settings.cfg"?std::filesystem::path(name):relative_path(name,true);
         if(std::ranges::find(entries,file,&Entry::path)==entries.end() && file!="Uninstall.exe" && file!="data/local/default.xbe" &&
-           file!="data/local/game.iso" && file!="data/local/settings.cfg" && file!="install-manifest.txt")
+           file!="data/local/game.iso" && file!="data/local/settings.cfg" && file!="install-manifest.txt" && !runtime_file(file))
             throw std::runtime_error("Unknown file in installation recovery record.");
         files.emplace_back(file,line.substr(tab+1));
     }
@@ -391,10 +475,10 @@ std::set<std::filesystem::path> recover_legacy_files(const std::filesystem::path
     }
     return files;
 }
-void install(const std::filesystem::path& iso,const std::filesystem::path& chosen,bool copy_disc,bool desktop,bool registration) {
+void install(const std::filesystem::path& iso,const std::filesystem::path& chosen,bool copy_disc,bool remix,bool desktop,bool registration) {
     const auto root=b2::real_folder(chosen);
     if(root==root.root_path()) throw std::runtime_error("Choose a folder rather than the top of a drive.");
-    if(root.native().size()>160) throw std::runtime_error("Choose a shorter installation folder.");
+    if(root.native().size()>140) throw std::runtime_error("Choose a shorter installation folder.");
     if(std::filesystem::exists(root) && !std::filesystem::is_directory(root)) throw std::runtime_error("The installation location is a file. Choose a folder.");
     std::filesystem::create_directories(root);
     SetupLock lock(root);
@@ -438,6 +522,23 @@ void install(const std::filesystem::path& iso,const std::filesystem::path& chose
     b2::install_game_files(iso,staging,location,[](unsigned percent,std::string_view phase){report(3,percent,phase);},&state.cancel);
     checked(CopyFileW(module_path().c_str(),(staging/"Uninstall.exe").c_str(),TRUE)!=FALSE,"Cannot prepare the uninstaller");
     std::vector<std::filesystem::path> files;for(const auto& entry:entries) files.push_back(entry.path);
+    const auto add=[&](const std::filesystem::path& file) {if(std::ranges::find(files,file)==files.end()) files.push_back(file);};
+    std::string remix_problem;
+    bool ready=false;
+    if(remix) try {
+        const auto library=root/"remix/d3d9.dll";
+        if(std::filesystem::exists(library)) {b2::File file(library);ready=b2::hash(file,0,file.size())==remix_plus.library;}
+        if(!ready) {
+            for(const auto& file:install_remix(staging)) add(file);
+            ready=true;
+        }
+    } catch(const std::exception& error) {
+        // The game is complete without it, and Setup can be run again.
+        cancellation();remix_problem=error.what();
+    }
+    if(ready) enable_path_tracing(staging/"data/local/settings.cfg");
+    // Still owned when this run did not replace it.
+    for(const auto& file:previous_files) if(runtime_file(file) && std::filesystem::exists(root/file)) add(file);
     files.push_back("Uninstall.exe");files.push_back("data/local/default.xbe");
     if((copy_disc && !reuse_disc) || previous_files.contains(image)) files.push_back(image);
     std::string manifest(marker);manifest+='\n';for(const auto& file:files) manifest+=b2::path_text(file)+'\n';
@@ -451,7 +552,7 @@ void install(const std::filesystem::path& iso,const std::filesystem::path& chose
         if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error("Close the game and its diagnostics, then try installing again.");
         CloseHandle(handle);
     }
-    report(4,0,"Finishing installation");
+    report(5,0,"Finishing installation");
     std::erase_if(files,[&](const auto& file){return !std::filesystem::exists(staging/file);});
     std::string journal;
     for(const auto& file:files) journal+=file.generic_string()+'\t'+file_identity(staging/file)+'\n';
@@ -462,27 +563,28 @@ void install(const std::filesystem::path& iso,const std::filesystem::path& chose
             const auto live=root/file,backup=staging/"backup"/file;
             std::filesystem::create_directories(live.parent_path());
             if(std::filesystem::exists(live) && (previous_files.contains(file) || file=="data/local/default.xbe" ||
-               file=="data/local/settings.cfg" || file=="install-manifest.txt")) {
+               file=="data/local/settings.cfg" || file=="install-manifest.txt" || runtime_file(file))) {
                 std::filesystem::create_directories(backup.parent_path());
                 move_install_file(live,backup);
                 if(file==image && file_identity(backup)!=previous_disc_id)
                     throw std::runtime_error("The destination game image changed during installation.");
             }
             move_install_file(staging/file,live);
-            report(4,unsigned(++committed*90/files.size()),"Finishing installation");
+            report(5,unsigned(++committed*90/files.size()),"Finishing installation");
         }
         std::filesystem::remove(staging/"publication.txt");
     } catch(...) {
         rollback_install(root,staging,entries);
         throw;
     }
-    report(4,90,"Installing the optional Test Mod (disabled by default)");
+    report(5,90,"Installing the optional Test Mod (disabled by default)");
     // The game is complete without this optional sample mod; never fail setup for it.
     std::string test_mod;
     try {install_test_mod(root,copy_disc?root/"data/local/game.iso":std::filesystem::absolute(iso).lexically_normal());}
     catch(const std::exception& error) {test_mod=error.what();}
     if(registration) register_install(root,desktop);
-    report(4,100,test_mod.empty()?"Ready to race. Your installation is complete.":"Ready to race. "+test_mod);
+    if(!remix_problem.empty()) test_mod="RTX Remix Plus is missing: "+remix_problem+" Run Setup again to add it.";
+    report(5,100,test_mod.empty()?"Ready to race. Your installation is complete.":"The game is installed. "+test_mod);
 }
 void uninstall(const std::filesystem::path& chosen) {
     const auto root=b2::real_folder(chosen);
@@ -493,11 +595,11 @@ void uninstall(const std::filesystem::path& chosen) {
     if(!std::filesystem::exists(path)) throw std::runtime_error("This folder is not an installed copy of the game.");
     std::string disc_id;const auto files=owned_files(root,disc_id);
     for(const auto& file:files) {
-        if(std::ranges::find(entries,file,&Entry::path)==entries.end() && file!="Uninstall.exe" && file!="data/local/default.xbe" && file!="data/local/game.iso")
+        if(std::ranges::find(entries,file,&Entry::path)==entries.end() && file!="Uninstall.exe" && file!="data/local/default.xbe" && file!="data/local/game.iso" && !runtime_file(file))
             throw std::runtime_error("Uninstall manifest contains an unknown file. No files were removed.");
         b2::real_folder((root/file).parent_path());
     }
-    unsigned count=0;
+    unsigned count=0;std::set<std::filesystem::path,std::greater<>> folders;
     for(const auto& file:files) if(std::filesystem::exists(root/file)) {
         const auto handle=CreateFileW((root/file).c_str(),GENERIC_WRITE|DELETE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(handle==INVALID_HANDLE_VALUE) throw std::runtime_error("Close the game and its diagnostics before uninstalling. No files were removed.");
@@ -518,10 +620,12 @@ void uninstall(const std::filesystem::path& chosen) {
         if(error) throw std::runtime_error("Close the game before uninstalling. Could not remove "+b2::path_text(file));
     }
     std::filesystem::remove(path);
+    for(const auto& file:files) for(auto folder=file.parent_path();!folder.empty();folder=folder.parent_path()) folders.insert(folder);
+    for(const auto& folder:folders) if(runtime_file(folder)) RemoveDirectoryW((root/folder).c_str());
     const auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(SUCCEEDED(initialized)) {
-        remove_registered_shortcut(known_folder(FOLDERID_Programs)/L"Burnout 2 Recompilation.lnk",root);
-        remove_registered_shortcut(known_folder(FOLDERID_Desktop)/L"Burnout 2 Recompilation.lnk",root);CoUninitialize();
+        remove_registered_shortcut(known_folder(FOLDERID_Programs)/shortcut_name,root);
+        remove_registered_shortcut(known_folder(FOLDERID_Desktop)/shortcut_name,root);CoUninitialize();
     }
     HKEY key=nullptr;
     if(RegOpenKeyExW(HKEY_CURRENT_USER,registry,0,KEY_QUERY_VALUE,&key)==ERROR_SUCCESS) {
@@ -538,7 +642,7 @@ struct Defaults {
     bool copy=true,desktop=false;
 };
 Defaults defaults() {
-    Defaults result{known_folder(FOLDERID_LocalAppData)/L"Programs"/L"Burnout 2 Recompilation",{},true,false};
+    Defaults result{known_folder(FOLDERID_LocalAppData)/L"Programs"/title,{},true,false};
     std::array<wchar_t,32768> previous{};DWORD size=DWORD(sizeof(previous));
     if(RegGetValueW(HKEY_CURRENT_USER,registry,L"InstallLocation",RRF_RT_REG_SZ,nullptr,previous.data(),&size)==ERROR_SUCCESS) {
         const std::filesystem::path path(previous.data());
@@ -632,15 +736,16 @@ void start() {
     if(state.worker.joinable()) state.worker.join();
     const auto iso=typed_path(source_edit);
     const auto destination=uninstalling?uninstall_root:typed_path(destination_edit);
+    const bool remix=SendMessageW(remix_check,BM_GETCHECK,0,0)==BST_CHECKED;
     const bool copy=SendMessageW(copy_check,BM_GETCHECK,0,0)==BST_CHECKED,desktop=SendMessageW(desktop_check,BM_GETCHECK,0,0)==BST_CHECKED;
     if(!paths_ready()) throw std::runtime_error("Choose your game image and installation folder first.");
     {std::lock_guard lock(state.mutex);state.running=true;state.complete=false;state.error.clear();state.stage=0;state.percent=0;++state.revision;}
     state.cancel=false;started=GetTickCount64();
     for(const auto input:inputs) EnableWindow(input,FALSE);
     EnableWindow(install_button,FALSE);SetWindowTextW(close_button,L"Cancel");
-    state.worker=std::jthread([iso,destination,copy,desktop] {
+    state.worker=std::jthread([iso,destination,copy,remix,desktop] {
         try {
-            if(uninstalling) uninstall(destination);else install(iso,destination,copy,desktop,true);
+            if(uninstalling) uninstall(destination);else install(iso,destination,copy,remix,desktop,true);
             std::lock_guard lock(state.mutex);state.complete=true;++state.revision;
         } catch(const std::exception& error) {
             std::lock_guard lock(state.mutex);state.error=b2::wide(error.what());state.phase=L"Setup did not finish. You can correct the problem and try again.";++state.revision;
@@ -666,7 +771,7 @@ void paint(HDC dc) {
     draw_text(dc,uninstalling?L"Uninstallation":L"Installation",{100,28,850,65},text_color,heading);
     draw_text(dc,L"v"+b2::wide(B2_VERSION)+L"  ·  Windows x64",{600,36,840,60},muted,font_small,DT_RIGHT|DT_SINGLELINE);
     draw_text(dc,uninstalling?L"Uninstall — your saved games, preferences and mods will be kept.":
-        L"BURNOUT 2: POINT OF IMPACT  ·  Select your copy of the game and get ready to race.",{100,70,850,106},muted,font_small);
+        L"BURNOUT 2 RTX REMIX  ·  Select your copy of the game and get ready to race.",{100,70,850,106},muted,font_small);
     if(!uninstalling) {
         draw_text(dc,L"YOUR GAME IMAGE",{form_left,140,form_right,162},accent_label,font_small);
         draw_text(dc,L"Use the USA or European Xbox release as an XISO image (.iso or .xiso). It is verified before installation.",{form_left,214,form_right,242},muted,font_small);
@@ -674,13 +779,13 @@ void paint(HDC dc) {
     } else draw_text(dc,L"Remove the installed program and its copied game files. Your original ISO, saved games, preferences and mods are kept.",{40,140,824,215},text_color,font);
     std::wstring phase,error;unsigned percent,stage;bool running,complete;
     {std::lock_guard lock(state.mutex);phase=state.phase;error=state.error;percent=state.percent;stage=state.stage;running=state.running;complete=state.complete;}
-    const auto caption=running?std::format(L"STEP {} OF {}  ·  {}%",stage,uninstalling?1:4,percent):std::wstring(complete?L"COMPLETE":L"INSTALLATION PROGRESS");
+    const auto caption=running?std::format(L"STEP {} OF {}  ·  {}%",stage,uninstalling?1:5,percent):std::wstring(complete?L"COMPLETE":L"INSTALLATION PROGRESS");
     draw_text(dc,caption,{status_left,status_top+12,status_right,status_top+36},accent_label,font_small);
     draw_text(dc,phase,{status_left,status_top+43,status_right,status_top+77},text_color,font);
     if(!error.empty()) draw_text(dc,error,{status_left,status_top+112,status_right,status_top+178},warning,font_small);
     else if(running) draw_text(dc,std::format(L"Elapsed: {}:{:02}  ·  You can leave this window open while setup works.",(GetTickCount64()-started)/60000,((GetTickCount64()-started)/1000)%60),{status_left,status_top+112,status_right,status_top+152},muted,font_small);
     else draw_text(dc,uninstalling?L"Only files recorded by this installer are removed.":
-        L"Nothing is downloaded. Your original game image and saved games are kept.",{status_left,status_top+112,status_right,status_top+152},muted,font_small);
+        L"RTX Remix Plus comes from its official GitHub release. Your original game image and saved games are kept.",{status_left,status_top+112,status_right,status_top+152},muted,font_small);
 }
 LRESULT CALLBACK procedure(HWND handle,UINT message,WPARAM wparam,LPARAM lparam) {
     try {
@@ -737,7 +842,7 @@ LRESULT CALLBACK procedure(HWND handle,UINT message,WPARAM wparam,LPARAM lparam)
                 for(const auto input:inputs) enable_control(input,!complete);
                 update_install_button();caption_control(install_button,complete&&!uninstalling?L"Play game":uninstalling?L"Uninstall":L"Install");
                 caption_control(close_button,L"Close");
-            } else enable_control(close_button,stage<4 && !state.cancel.load());
+            } else enable_control(close_button,stage<5 && !state.cancel.load());
             invalidate_status(handle);return 0;
         }
         if(message==WM_DPICHANGED) {
@@ -806,14 +911,16 @@ int wizard(const std::filesystem::path& preview={}) {
     const auto browse_iso=control(L"BUTTON",L"Browse…",BS_OWNERDRAW|WS_TABSTOP,101,{form_right-104,172,form_right,206});
     destination_edit=control(L"EDIT",initial.folder.c_str(),ES_AUTOHSCROLL|WS_BORDER|WS_TABSTOP,111,{form_left,286,form_right-116,320});
     const auto browse_folder=control(L"BUTTON",L"Browse…",BS_OWNERDRAW|WS_TABSTOP,102,{form_right-104,286,form_right,320});
-    copy_check=checkbox(L"Keep a copy of my ISO with the game (uses about 3 GB more disk space)",112,checkbox_rows[0]);
+    remix_check=checkbox(L"Download RTX Remix Plus 2.2.1 and turn on path tracing (about 580 MB)",115,checkbox_rows[0]);
+    SendMessageW(remix_check,BM_SETCHECK,BST_CHECKED,0);
+    copy_check=checkbox(L"Keep a copy of my ISO with the game (about 3 GB)",112,checkbox_rows[1]);
     SendMessageW(copy_check,BM_SETCHECK,initial.copy?BST_CHECKED:BST_UNCHECKED,0);
-    desktop_check=checkbox(L"Create a desktop shortcut",113,checkbox_rows[1]);SendMessageW(desktop_check,BM_SETCHECK,initial.desktop?BST_CHECKED:BST_UNCHECKED,0);
+    desktop_check=checkbox(L"Create a desktop shortcut",113,checkbox_rows[2]);SendMessageW(desktop_check,BM_SETCHECK,initial.desktop?BST_CHECKED:BST_UNCHECKED,0);
     progress_bar=control(PROGRESS_CLASSW,L"",PBS_SMOOTH,114,{status_left,status_top+84,status_right,status_top+104});SetWindowTheme(progress_bar,L"",L"");
     SendMessageW(progress_bar,PBM_SETRANGE32,0,100);SendMessageW(progress_bar,PBM_SETBARCOLOR,0,accent);SendMessageW(progress_bar,PBM_SETBKCOLOR,0,field);
     install_button=control(L"BUTTON",uninstalling?L"Uninstall":L"Install",BS_OWNERDRAW|WS_TABSTOP|WS_DISABLED,103,{620,buttons_top,748,buttons_top+38});
     close_button=control(L"BUTTON",L"Close",BS_OWNERDRAW|WS_TABSTOP,104,{760,buttons_top,848,buttons_top+38});
-    inputs={source_edit,browse_iso,destination_edit,browse_folder,copy_check,desktop_check};position_controls();update_install_button();
+    inputs={source_edit,browse_iso,destination_edit,browse_folder,remix_check,copy_check,desktop_check};position_controls();update_install_button();
     if(uninstalling) for(const auto input:inputs) ShowWindow(input,SW_HIDE);
     SetTimer(window,1,100,nullptr);
     if(!preview.empty()) {SendMessageW(progress_bar,PBM_SETPOS,state.percent,0);capture_preview(preview);DestroyWindow(window);return 0;}
@@ -837,18 +944,19 @@ int wmain(int argc,wchar_t** argv) {
             return wizard(argv[2]);
         }
         if(argc>=4 && std::wstring_view(argv[1])==L"--silent-install") {
-            bool copy=true,registration=true;
+            bool copy=true,remix=true,registration=true;
             for(int i=4;i<argc;++i) {
                 const auto option=std::wstring_view(argv[i]);
                 if(option==L"--reference-disc") copy=false;
+                else if(option==L"--no-remix") remix=false;
                 else if(option==L"--no-register") registration=false;
                 else if(option==L"--cancel-after-percent" && i+1<argc) {
                     cancellation_percent=unsigned(std::stoul(argv[++i]));
                     if(cancellation_percent>100) throw std::runtime_error("Cancellation percentage must be 0..100");
                 } else throw std::runtime_error("Unknown installer option");
             }
-            install(argv[2],argv[3],copy,false,registration);
-            print(STD_OUTPUT_HANDLE,"{\"format\":\"b2-setup-v1\",\"passed\":true,\"directory\":"+b2::json(b2::path_text(folder_path(argv[3])))+"}\n");return 0;
+            install(argv[2],argv[3],copy,remix,false,registration);
+            print(STD_OUTPUT_HANDLE,"{\"format\":\"b2-setup-v1\",\"passed\":true,\"directory\":"+b2::json(b2::path_text(folder_path(argv[3])))+",\"result\":"+b2::json(b2::path_text(state.phase))+"}\n");return 0;
         }
         if(argc>=3 && std::wstring_view(argv[1])==L"--uninstall") {
             uninstall_root=folder_path(argv[2]);

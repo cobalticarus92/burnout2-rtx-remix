@@ -266,8 +266,8 @@ this also compiles the portable arithmetic core without needing a game image.
 
 Windows x64 setup
 
-Players download Burnout2-Setup.exe from the release page. It needs no build
-tools, downloads or administrator rights. Setup verifies default.xbe on the
+Players download Burnout2-RTX-Remix-Setup.exe from the release page. It
+needs no build tools or administrator rights. Setup verifies default.xbe on the
 selected XISO against knowledge/supported_target.json before changing anything,
 then installs the prebuilt b2.exe, b2-tool.exe, application-local Visual C++
 runtime libraries and license notices from its embedded, SHA-256-listed cabinet.
@@ -276,9 +276,16 @@ data/local/game.iso, writes the xbe/disc locations into data/local/settings.cfg
 while keeping other preferences, generates the disabled Test Mod from the disc
 with the installed b2-tool, and adds Start-menu, optional desktop and Installed
 apps entries for the current user. The default folder is
-%LOCALAPPDATA%\Programs\Burnout 2 Recompilation. Setup uses the static C++
+%LOCALAPPDATA%\Programs\Burnout 2 RTX Remix. Setup uses the static C++
 runtime and Windows' cabinet services. Work is staged in the selected folder
 and committed only after verification; a running game blocks replacement.
+
+Setup also downloads the RTX Remix Plus release named in src/installer.cpp
+(remix_plus: address, size and SHA-256), or takes that file from its own folder,
+verifies it and unpacks it into remix with Windows' tar.exe. Update all of these
+values together, including the hash of d3d9.dll, which tells Setup that this version is already there.
+If the download fails the game is still installed. A first installation turns
+path tracing on.
 
 A new installation folder must be empty or contain only data and mods copied
 from an earlier build. Reinstalling into the recorded folder updates the game
@@ -288,9 +295,10 @@ image; saves, settings, mods and the original image are kept.
 
 Validation without the desktop:
 
-  Burnout2-Setup.exe --silent-install DISC.iso FOLDER [--reference-disc] [--no-register]
-  Burnout2-Setup.exe --preview OUTPUT.bmp [--dpi 96..384]
-  Burnout2-Setup.exe --preview-progress OUTPUT.bmp
+  Burnout2-RTX-Remix-Setup.exe --silent-install DISC.iso FOLDER [--reference-disc]
+      [--no-remix] [--no-register]
+  Burnout2-RTX-Remix-Setup.exe --preview OUTPUT.bmp [--dpi 96..384]
+  Burnout2-RTX-Remix-Setup.exe --preview-progress OUTPUT.bmp
   FOLDER\Uninstall.exe --uninstall FOLDER --silent
 
 --silent-install prints a JSON result to standard output and errors to standard
@@ -305,7 +313,7 @@ After building the game once from a source checkout, run:
 
 It rebuilds b2 and b2-tool when needed, stages CMake's Runtime component,
 compresses it with makecab, builds b2-setup with that payload and writes
-Burnout2-Setup.exe, its .sha256 file and the Linux/macOS Installation.zip to
+Burnout2-RTX-Remix-Setup.exe, its .sha256 file and the Linux/macOS Installation.zip to
 build/release. -SkipBuild packages the existing binaries. The Runtime component
 is an explicit whitelist; media, saves, settings, generated sources and debug
 files are never included. Push the v* tag, then download the Linux and macOS
@@ -313,7 +321,7 @@ packages from that tag's Native Linux and macOS builds run:
 
   gh run download RUN_ID --dir build/release
 
-Publish Burnout2-Setup.exe, Burnout2-x86_64.AppImage,
+Publish Burnout2-RTX-Remix-Setup.exe, Burnout2-x86_64.AppImage,
 Burnout2-macOS-AppleSilicon.dmg, Burnout2-macOS-Intel.dmg, their .sha256 files
 and Installation.zip (Linux/macOS sources) as the release assets.
 
@@ -327,7 +335,7 @@ The source builder reuses compatible installed tools and automatically downloads
 CMake, MinGit, Ninja and LLVM into build/deps/windows. Downloads come from the
 official projects, use fixed versions and SHA-256 checks, and remain cached for
 retries. The tool directories are added only to setup's process PATH.
-Microsoft C++ Build Tools 2026 and Windows SDK 10.0.26100 are installed when
+Microsoft C++ Build Tools 2026 (2022 version 17.14 also works) and Windows SDK 10.0.26100 are installed when
 missing, through Microsoft's signed installer and the normal Windows permission
 prompt. An existing Visual Studio 2026 installation is supplemented if needed;
 the full editor is not required. If Microsoft requests a restart, restart Windows

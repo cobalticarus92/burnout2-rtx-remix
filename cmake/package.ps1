@@ -1,7 +1,7 @@
 param([string]$Ref = 'HEAD', [string]$Output = 'build/release', [switch]$SkipBuild)
 
-# Release assets: Burnout2-Setup.exe installs the prebuilt Windows game from a
-# player's own disc without downloading anything. Installation.zip carries the
+# Release assets: Burnout2-RTX-Remix-Setup.exe installs the prebuilt Windows game from a
+# player's own disc and downloads RTX Remix Plus. Installation.zip carries the
 # Linux/macOS/Steam Deck build sources. Neither contains game media.
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
@@ -11,7 +11,7 @@ $buildRoot = Join-Path $projectRoot 'build'
 $gameBuild = Join-Path $buildRoot 'windows'
 $outputRoot = if ([IO.Path]::IsPathRooted($Output)) { [IO.Path]::GetFullPath($Output) }
     else { [IO.Path]::GetFullPath((Join-Path $projectRoot $Output)) }
-$setupPath = Join-Path $outputRoot 'Burnout2-Setup.exe'
+$setupPath = Join-Path $outputRoot 'Burnout2-RTX-Remix-Setup.exe'
 $archivePath = Join-Path $outputRoot 'Installation.zip'
 foreach ($path in @($setupPath, "$setupPath.sha256", $archivePath)) {
     if (Test-Path -LiteralPath $path) { throw "Package already exists; choose a new output folder: $path" }
@@ -73,7 +73,7 @@ try {
     Run-Step 'Building Setup...' $cmake @('--build', $gameBuild, '--config', 'Release', '--target', 'b2-setup')
     Copy-Item -LiteralPath (Join-Path $gameBuild 'Release\b2-setup.exe') -Destination $setupPath
     $checksum = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash
-    [IO.File]::WriteAllText("$setupPath.sha256", "$checksum  Burnout2-Setup.exe`n", [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText("$setupPath.sha256", "$checksum  Burnout2-RTX-Remix-Setup.exe`n", [Text.UTF8Encoding]::new($false))
 
     # Archive only committed Linux/macOS build inputs, instructions and license notices.
     $inputs = @(
