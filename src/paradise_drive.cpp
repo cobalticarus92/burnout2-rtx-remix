@@ -1712,7 +1712,7 @@ bool title_wall_spares(Cpu& cpu,Memory& memory,std::uint32_t body) {
 }
 // A racer is about to crash into a traffic car (69CB5). True: it does not, and the
 // traffic car is wrecked all the same. Burnout Revenge's traffic check: a car or van
-// going your way, from 75 mph. What counts as a car or van is OURS.
+// going your way, from 75 mph, while boosting on a bar of x2 or longer. What counts as a car or van is OURS.
 bool title_traffic_check(Cpu& cpu,Memory& memory,std::uint32_t racer,std::uint32_t traffic) {
     auto& drive=*cpu.drive;if(!drive.takedowns || demo(memory)) return false;
     const int index=human(memory,racer);
@@ -1734,7 +1734,10 @@ bool title_traffic_check(Cpu& cpu,Memory& memory,std::uint32_t racer,std::uint32
         // emptied by a crash.
         memory.store<std::uint32_t>(racer+0xC+0x3F0,0);
     };
-    const bool allowed=drive.traffic_checks && dot(velocity,ahead)>=t.check_mph*mph && dot(ahead,its)>=.342f;
+    // Something to earn: a longer bar, and boost burning at that moment. Where bars do
+    // not grow, boosting alone is enough.
+    const bool earned=(t.check_boosting<=0 || memory.load<std::uint32_t>(racer+0x614)) && (t.grow_boost<=0 || float(p.spare_bars+1)>=std::min(t.check_bars,4.f));
+    const bool allowed=drive.traffic_checks && earned && dot(velocity,ahead)>=t.check_mph*mph && dot(ahead,its)>=.342f;
     if(!allowed) {if(safe) thrown();return safe;}
     if(memory.load<std::uint32_t>(traffic+0x198) || memory.load<std::uint32_t>(traffic+0x19C) || memory.load<std::uint32_t>(traffic+0x190)>=0x15) {if(safe) thrown();return safe;}
     const float tall=std::abs(real(memory,shape+0x544)-real(memory,shape+0x554)),length_=std::abs(real(memory,shape+0x548)-real(memory,shape+0x558));

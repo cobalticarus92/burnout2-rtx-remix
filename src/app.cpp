@@ -1699,7 +1699,7 @@ struct App {
                         setting_help("Burnout Paradise flies from your car to the wreck and back, sometimes with a roadside or travelling shot, and has a longer one for revenge. Burnout 3 cuts to a view that circles the wreck.");
                         ImGui::EndDisabled();
                         changed|=ImGui::Checkbox("Traffic checking",&settings.traffic_checks);
-                        setting_help("Like Burnout Revenge: above 75 mph, cars and vans going your way are knocked aside instead of wrecking you. Knock one into a rival for a takedown. Trucks, buses, oncoming and crossing traffic still crash you. Not in Crash mode. Applies immediately.");
+                        setting_help("While you boost with a boost bar of x2 or longer, above 75 mph, cars and vans going your way are knocked aside instead of wrecking you. Takedowns make the bar longer. At any other time traffic wrecks you. Knock one into a rival for a takedown. Trucks, buses, oncoming and crossing traffic still crash you. Not in Crash mode. Applies immediately.");
                         ImGui::EndDisabled();
                         ImGui::Spacing();ImGui::SeparatorText("MISCELLANEOUS");
                         changed|=ImGui::Checkbox("Clean HUD",&settings.clean_hud);

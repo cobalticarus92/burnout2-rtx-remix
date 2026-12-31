@@ -274,6 +274,8 @@ struct DriveTuning {
     X(impact_time,1,"Burnout 3 rule. 1 slows time while you hold boost in a crash (one player)") \
     X(tailgate_boost,8,"Burnout 3 rule, OURS number. Boost per second for sitting behind a rival") \
     X(tailgate_range,12,"Burnout 3 rule, OURS number. How close that is, m") \
+    X(check_boosting,1,"The user's rule. 1 allows a traffic check only while you are boosting") \
+    X(check_bars,2,"The user's rule. Shortest boost bar for a traffic check: 2 is one takedown's worth, 1 any bar, 4 the longest") \
     X(grow_boost,1,"Burnout 3 rule. 1 lets each takedown add a spare boost bar, up to three; a crash loses one") \
     X(rival_match,3,"Burnout 3 rule, OURS number. How hard one rival speeds up or slows down to stay beside you, m/s2") \
     X(psyche_out,1,"OURS; Burnout 3's own rule could not be read. 1 pays for a rival that crashes while you crowd it without touching") \

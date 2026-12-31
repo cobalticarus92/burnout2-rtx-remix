@@ -57,7 +57,7 @@ These work with path tracing on or off. The driving style and the options under
 | --- | --- |
 | **Driving style** | At the top of the Esc panel: Burnout 2 (original) or Burnout Paradise, with its drifts, handbrake turns and boost for clean landings, flat spins and barrel rolls. |
 | **Takedowns** | Slam rivals into walls and traffic, in the style of Burnout 3. Each takedown makes your boost bar longer, up to x4. |
-| **Traffic checking** | Above 75 mph, cars and vans going your way are knocked aside, and can take out rivals. |
+| **Traffic checking** | Boost above 75 mph with a bar of x2 or longer to knock cars and vans going your way aside, and into rivals. |
 | **Cameras** | Paradise-style chase, bumper, crash and look-back views with adjustable shake, and a takedown camera. |
 | **Road Rage** | In the main menu: three minutes to take down as many rivals as you can. |
 | **Crashbreaker** | In the main menu: blow up your wreck to set off the junction. |
