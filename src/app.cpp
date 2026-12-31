@@ -114,6 +114,7 @@ struct Preferences {
     bool skip_intro=false,fast_load=false,clean_hud=true;
     bool discord_presence=false;
     bool paradise_handling=false,takedowns=false,paradise_camera=false,takedown_camera=false,boost_flames=false; // Off is the original game.
+    std::array<float,3> boost_color{1,.55f,.1f};
     bool crash_shots=true;int takedown_view=0; // 0 Paradise's, 1 Burnout 3's.
     bool traffic_checks=true;int camera_shake=35; // Only with takedowns, and only with the Paradise camera.
     int draw_distance=1,camera_fov=100;
@@ -194,6 +195,10 @@ struct Preferences {
             else if(key=="traffic_checks") traffic_checks=value=="1";
             else if(key=="camera_shake") {int shake=0;const auto end=value.data()+value.size();if(const auto read=std::from_chars(value.data(),end,shake);read.ec==std::errc{} && read.ptr==end) camera_shake=std::clamp(shake,0,100);}
             else if(key=="boost_flames") boost_flames=value=="1";
+            else if(key=="boost_color") {
+                unsigned rgb=0;const auto end=value.data()+value.size();
+                if(const auto read=std::from_chars(value.data(),end,rgb,16);value.size()==6 && read.ec==std::errc{} && read.ptr==end) for(unsigned i=0;i<3;++i) boost_color[i]=float(rgb>>(16-i*8)&255)/255;
+            }
             else if(key=="discord_presence") discord_presence=value=="1";
             else if(key=="fast_load") fast_load=value=="1";
             else if(key=="clean_hud") clean_hud=value=="1";
@@ -243,6 +248,7 @@ struct Preferences {
             <<"\nrtx_remix="<<rtx_remix<<"\nrtx_weather="<<rtx_weather<<"\nrtx_time="<<rtx_time<<"\nrtx_fog="<<rtx_fog<<"\nrtx_night="<<rtx_night<<"\nrtx_markers="<<rtx_markers<<"\nrtx_lights="<<rtx_lights<<"\nrtx_lamps="<<rtx_lamps<<"\nrtx_vehicles="<<rtx_vehicles<<"\nrtx_exposure="<<rtx_exposure<<"\nrtx_car_glows="<<rtx_car_glows
             <<"\nrtx_lamp_glows="<<rtx_lamp_glows<<"\nrtx_car_lenses="<<rtx_car_lenses<<"\nrtx_raster_rain="<<rtx_raster_rain<<"\nrtx_fixtures="<<rtx_fixtures<<"\nrtx_all_around="<<rtx_all_around<<"\nrtx_wet_roads="<<rtx_wet_roads<<"\nrtx_airport_shine="<<rtx_airport_shine<<"\nrtx_car_set="<<rtx_car_set<<"\nrtx_roadster="<<rtx_roadster<<"\nrtx_roadster_height="<<rtx_roadster_height<<"\nrtx_roadster_lean="<<rtx_roadster_lean<<"\nrtx_coupe="<<rtx_coupe<<"\nrtx_finish="<<rtx_paint<<"\nrtx_coat="<<rtx_coat<<"\nrtx_matte_trim="<<rtx_matte_trim<<"\nrtx_glow_size="<<rtx_glow_size<<"\nrtx_road_detail="<<rtx_road_detail<<"\nrtx_export_assets="<<rtx_export_assets<<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
             <<"\nparadise_handling="<<paradise_handling<<"\ntakedowns="<<takedowns<<"\nparadise_camera="<<paradise_camera<<"\ntakedown_camera="<<takedown_camera<<"\ntakedown_view="<<takedown_view<<"\ncrash_shots="<<crash_shots<<"\ntraffic_checks="<<traffic_checks<<"\ncamera_shake="<<camera_shake<<"\nboost_flames="<<boost_flames
+            <<"\nboost_color="<<std::format("{:02X}{:02X}{:02X}",std::lround(boost_color[0]*255),std::lround(boost_color[1]*255),std::lround(boost_color[2]*255))
             <<"\nskip_intro="<<skip_intro<<"\nfast_load="<<fast_load<<"\nclean_hud="<<clean_hud<<"\nmotion_blur="<<motion_blur<<"\ndraw_distance="<<draw_distance
             <<"\ncustom_music="<<custom_music<<"\nloop_track="<<loop_track<<"\nmusic_folder="<<music_folder.data()<<"\ndiscord_presence="<<discord_presence<<'\n';
         for(unsigned i=0;i<input_actions.size();++i) file<<"key_"<<input_actions[i].id<<'='<<bindings[i]<<'\n';
@@ -605,6 +611,7 @@ struct App {
             void* handle=window;const bool native_debug=false;
 #endif
             active_scale=settings.resolution_scale;
+            flame::prepare_picture();
             renderer=std::make_unique<Renderer>(640,480,warp,native_debug,active_scale);renderer->attach_window(handle);
             configure_enhancements();
             active_aspect_ratio=settings.aspect_ratio;active_widescreen=active_aspect_ratio!=0;active_motion_blur=settings.motion_blur;renderer->aspect_ratio(settings.aspect());
@@ -1686,9 +1693,20 @@ struct App {
                         setting_help("Films your crashes like Burnout Paradise: close by, from the roadside, or travelling with a wreck that rolls, and every third big one in slow motion. While you steer the wreck the view stays behind it. Off always hangs behind. Applies immediately.");
                         ImGui::EndDisabled();
                         changed|=ImGui::Checkbox("Boost flames",&settings.boost_flames);
-                        setting_help("Flames from the exhausts of every car that is boosting, switched like Burnout Paradise's. One player only, and not with RTX Remix. Off is the original game. Applies immediately.");
+                        setting_help("Flames from the exhausts of every car that is boosting, switched like Burnout Paradise's. One player only. With RTX Remix they are part of the traced scene and light the road and the car. Off is the original game. Applies immediately.");
+                        ImGui::BeginDisabled(!settings.boost_flames);
+                        setting_label("Boost colour");
+                        if(ImGui::ColorEdit3("##Boost colour",settings.boost_color.data(),ImGuiColorEditFlags_NoInputs|ImGuiColorEditFlags_PickerHueWheel|ImGuiColorEditFlags_NoOptions)) {
+                            for(auto& part:settings.boost_color) part=std::clamp(part,0.f,1.f);
+                            changed=true;
+                        }
+                        setting_help("Click the square to pick any colour, or choose one of the five. It colours the flames and the light they give, with and without RTX Remix. Yellow, red and green are Burnout Paradise's three boosts. Applies immediately.");
+                        for(const auto& [name,tint]:{std::pair{"Yellow",std::array{1.f,.55f,.1f}},std::pair{"Red",std::array{1.f,.2f,.06f}},std::pair{"Green",std::array{.3f,1.f,.2f}},std::pair{"Blue",std::array{.15f,.45f,1.f}},std::pair{"Purple",std::array{.65f,.2f,1.f}}}) {
+                            ImGui::SameLine();if(ImGui::SmallButton(name)) {settings.boost_color=tint;changed=true;}
+                        }
+                        ImGui::EndDisabled();
                         changed|=ImGui::Checkbox("Takedowns",&settings.takedowns);
-                        setting_help("Burnout 3's rules. Slam a rival from the side or shunt them from behind and they lose control for a moment: any wall or traffic then wrecks them. Grind them on a wall, ram their side, slam them hard while boosting, or slam twice and they are out too. Rivals slam back and can take you down. Slams steal boost, every takedown adds a spare boost bar, and sitting close behind a rival earns boost. In a crash, hold boost to slow time and steer your wreck into rivals. Off is the original game. Applies immediately.");
+                        setting_help("Burnout 3's rules. Slam a rival from the side or shunt them from behind and they lose control for a moment: any wall or traffic then wrecks them. Grind them on a wall, ram their side, slam them hard while boosting, or slam twice and they are out too. Rivals slam back and can take you down. Slams steal boost, every takedown adds a spare boost bar, and sitting close behind a rival earns boost. In a crash, steer your wreck into rivals with the left stick, or with W A S D (your steering, gas and brake keys). It costs no boost; hold boost to slow time while you do. Off is the original game. Applies immediately.");
                         ImGui::BeginDisabled(!settings.takedowns);
                         changed|=ImGui::Checkbox("Takedown camera",&settings.takedown_camera);
                         setting_help("After a takedown, a short slow-motion look at the wreck. You keep steering meanwhile, and nothing wrecks you. One player only. Applies immediately.");
@@ -1966,11 +1984,25 @@ struct App {
     std::uint64_t drive_message_started=0;
     unsigned drive_tuning_frames=0;
     void configure_drive(const Preferences& selected) {
-        drive.choose(settings_path.parent_path()/"paradise-drive-10.txt");
+        drive.choose(settings_path.parent_path()/"paradise-drive-13.txt");
         drive.handling=selected.paradise_handling;drive.wanted_takedowns=drive.takedowns=selected.takedowns;drive.wanted_takedown_camera=selected.takedown_camera;
-        drive.camera=selected.paradise_camera;drive.takedown_camera=selected.takedown_camera && selected.takedowns;drive.flames=selected.boost_flames;drive.traffic_checks=selected.traffic_checks;drive.crash_shots=selected.crash_shots;drive.takedown_orbit=selected.takedown_view==1;drive.steady=float(selected.camera_shake)/100;
+        drive.camera=selected.paradise_camera;drive.takedown_camera=selected.takedown_camera && selected.takedowns;drive.flames=selected.boost_flames;drive.flame_tint=selected.boost_color;drive.traffic_checks=selected.traffic_checks;drive.crash_shots=selected.crash_shots;drive.takedown_orbit=selected.takedown_view==1;drive.steady=float(selected.camera_shake)/100;
         if(!drive.takedowns) {drive.messages.clear();drive.notes.clear();drive.hiding=false;drive_message.clear();}
         refresh_drive_tuning();
+    }
+    // On a keyboard the gas and brake keys push a wreck away and back, as in Burnout 3,
+    // where nothing else is set for that. They do nothing else in a crash.
+    bool wreck_keys=false;
+    void steer_wreck_keys() {
+        const auto word=[&](std::uint32_t address) {
+            std::uint32_t value=0;if(const auto* bytes=game_memory->try_access(address,4)) std::memcpy(&value,bytes,4);return value;
+        };
+        const auto racer=playing && game_memory?word(0x2FE370):0;
+        const bool wrecked=racer && (drive.takedowns || drive.special(*game_memory)) && word(racer+0xCD0);
+        if(!input || wrecked==wreck_keys) return;
+        wreck_keys=wrecked;auto keys=settings.bindings;
+        if(wrecked) {if(keys[18]<=0) keys[18]=keys[14];if(keys[19]<=0) keys[19]=keys[15];}
+        input->bindings(keys);
     }
     // What sets off a Crashbreaker (gear up or down: B and Y), as the player has it.
     void name_blast_keys() {
@@ -1981,6 +2013,13 @@ struct App {
             if(!name.empty()) names+=(names.empty()?"":" or ")+name;
         }
         drive.blast_keys=names.empty()?"gear up or down":names;
+        // Away, left, back and right; the pedals stand in where the stick has no key.
+        names.clear();
+        if(!pad) for(const auto& [action,pedal]:{std::pair{19U,15U},std::pair{16U,16U},std::pair{18U,14U},std::pair{17U,17U}}) {
+            const int key=settings.bindings[action]>0?settings.bindings[action]:settings.bindings[pedal];
+            const std::string name=key>0?SDL_GetScancodeName(SDL_Scancode(key)):"";if(!name.empty()) names+=(names.empty()?"":" ")+name;
+        }
+        drive.steer_keys=names.empty()?"left stick":names;
     }
     void refresh_drive_tuning() {
         if(!drive.any()) return;
@@ -2005,6 +2044,7 @@ struct App {
         list->AddText(heading_font,size,at,ImGui::GetColorU32(ImVec4{1,.55f,.1f,alpha}),drive_message.c_str());
     }
     void game_flip() {
+        steer_wreck_keys();
         if(++drive_tuning_frames>=60) {drive_tuning_frames=0;refresh_drive_tuning();}
         const bool fast_loading=game && game->fast_loading();
         auto now=SDL_GetTicksNS();source_pacer.due(settings.refresh_rate,now);
@@ -2025,6 +2065,12 @@ struct App {
         auto vehicles=std::move(scene_lights.vehicles);scene_lights.vehicles.clear();
         if(auto* scene=renderer->scene_capture()) {
             scene->race(current_race());if(game_memory) fixed_lights(*game_memory,vehicles);
+            // An explosion lights up the road around it. The trail of a burning wreck does not.
+            unsigned fire=0;
+            for(const auto& burst:drive.bursts) if(!burst.trail && burst.age>=0 && burst.age<1) {
+                SceneLight light;light.id=0xB1A57F1BE0000001ULL+fire++;light.kind=LightKind::blast;light.position=burst.place;light.position[1]+=1.5f;
+                light.color={1,.72f,.42f};light.size=burst.size;light.level=(1-burst.age)*(1-burst.age);vehicles.push_back(light);
+            }
             scene->lights(std::move(vehicles));
         }
         if(auto* scene=renderer->scene_capture()) renderer->overlay_whole(!scene->prepare() && scene->ready());

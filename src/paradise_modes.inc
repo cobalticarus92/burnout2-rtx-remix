@@ -1,7 +1,7 @@
 // Road Rage and Crashbreaker: two entries of our own in the title's main menu.
 // Road Rage is a Single Race (mode 1) run as Burnout 3's event: three minutes, laps
 // that never end, rivals that come straight back, a car that takes only so much.
-// Crashbreaker is a Crash junction (mode 7) where wrecked traffic pays for a blast.
+// Crashbreaker is a Crash junction (mode 7) where wrecked traffic fills the boost for a blast.
 // The rules are Burnout 3's and Revenge's; the code and most numbers are ours.
 namespace {
 constexpr std::uint32_t rage_mark=0x45474152,breaker_mark=0x4B415242; // An item's type; the title only looks at it for mode 2.
@@ -53,7 +53,7 @@ bool ParadiseDrive::raging(const Memory& memory) const {return chosen==1 && memo
 bool ParadiseDrive::breaking(const Memory& memory) const {return chosen==2 && memory.load<std::uint32_t>(0x34AB58)==7 && !demo(memory);}
 void ParadiseDrive::start() { // A game begins: nothing of the last one is left.
     chosen=storage=title_entry=title_text=0;menu={};event={};finish_race=false;
-    blasts.clear();exploding.clear();caught.clear();exploded.clear();bursts.clear();later.clear();tape={};
+    blasts.clear();exploding.clear();caught.clear();exploded.clear();bursts.clear();later.clear();shout={};tape={};
 }
 // 43836: the first column of the main menu is complete.
 void title_menu_build(Cpu& cpu,Memory& memory,std::uint32_t object) {
@@ -110,7 +110,14 @@ bool title_race_goes_on(Cpu& cpu,Memory& memory) {return cpu.drive->raging(memor
 // Our two modes leave the title's records, medals and unlocks alone.
 bool title_no_record(Cpu& cpu,Memory& memory,std::uint32_t site,std::uint32_t object) {
     if(!cpu.drive || !cpu.drive->special(memory)) return false;
-    if(site==0x12650) for(const auto offset:{0x78U,0x7CU,0x84U,0x88U}) memory.store<std::uint32_t>(object+offset,0); // No medal to show either.
+    if(site==0x12650) {
+        // Crashbreaker shows the medal its score is worth by the title's own three targets
+        // for this junction (2FC690), but does not write it among the saved ones.
+        std::uint32_t medal=0;const auto stack=cpu.registers[esp],zone=memory.load<std::uint32_t>(stack+4);const float score=real(memory,stack+8);
+        if(cpu.drive->breaking(memory) && zone<30 && std::isfinite(score)) for(std::uint32_t i=0;i<3;++i) if(score>=real(memory,0x2FC690+zone*12+i*4)) medal=i+1;
+        for(const auto offset:{0x7CU,0x84U,0x88U}) memory.store<std::uint32_t>(object+offset,0); // Nothing unlocked.
+        memory.store<std::uint32_t>(object+0x78,medal);cpu.registers[eax]=medal;
+    }
     return true;
 }
 void ParadiseDrive::count_takedown(Memory& memory) {
@@ -118,6 +125,12 @@ void ParadiseDrive::count_takedown(Memory& memory) {
     constexpr const char* reached[]={"Bronze Target Reached!","Silver Target Reached!","Gold Target Reached!"};
     while(event.medal<3 && event.takedowns>=rage_target(tuning,event.medal)) later.push_back({reached[event.medal++],0});
     (void)memory;
+}
+// Hardly moving, with nothing underneath.
+static bool slowest(const Memory& memory,std::uint32_t body) {
+    if(!(length(load(memory,body+0x60))<.7f)) return false;
+    const auto at=load(memory,memory.load<std::uint32_t>(body+0x10)+0x30);
+    return finite(at) && open_way(memory,body,at+Vector{0,.2f,0},at-Vector{0,1.6f,0})>=1;
 }
 // Once per game step, before the cameras, crashed or not.
 void ParadiseDrive::mode_step(Memory& memory,std::uint32_t racer) {
@@ -145,31 +158,43 @@ void ParadiseDrive::mode_step(Memory& memory,std::uint32_t racer) {
     const bool racing=memory.load<std::uint32_t>(0x2FFDAC)!=0,crashed=memory.load<std::uint32_t>(racer+0xCD0)!=0;
     auto& p=player(*this,0,racer);
     if(racing && !event.begun) {event.begun=true;say(*this,p,rage?"Road Rage!":"Crashbreaker!");if(rage) later.push_back({std::to_string(rage_target(t,0))+" Takedowns For Bronze!",0});}
-    // Crashbreaker. The gear buttons do nothing in a crash, and boost is what steers the wreck.
-    if(!crashed) {event.crash_time=0;event.used=0;event.held=true;event.ready=event.told=false;blasts.clear();exploded.clear();}
+    // Crashbreaker. The gear buttons do nothing in a crash. It burns the boost you have left,
+    // and every car you wreck brings more.
+    if(!crashed) {event.crash_time=event.flight=event.burning=0;event.used=event.paid=0;event.held=true;event.ready=event.told=false;blasts.clear();exploded.clear();}
     else {
         event.crash_time+=slow_motion(memory)?dt*4:dt;event.wrecks=std::min(memory.load<std::uint32_t>(racer+0xC+0x3F0),32U);
-        const float bar=real(memory,racer+0x608);
-        event.ready=event.crash_time>.3f && !event.totalled && (rage?!event.used && bar>=std::max(t.breaker_boost,1.f):float(event.wrecks-std::min(event.used,event.wrecks))>=t.breaker_cars);
+        float bar=real(memory,racer+0x608);
+        if(event.wrecks>event.paid && std::isfinite(bar)) {
+            bar=std::clamp(bar+float(event.wrecks-event.paid)*t.breaker_fill,0.f,100.f);real_to(memory,racer+0x608,bar);
+        }
+        event.paid=event.wrecks;event.boost=std::isfinite(bar)?bar:0;
+        event.ready=event.crash_time>.3f && !event.totalled && !(rage && event.used) && event.boost>=std::max(t.breaker_boost,1.f);
         if(event.ready && !event.told) {event.told=true;if(breaker) say(*this,p,"Crashbreaker Ready!");}
         std::uint32_t set=0;const auto data=pad_data(memory,body,set);
         const bool held=data && (real(memory,data+0x88)>.5f || real(memory,data+0x90)>.5f);
         if(held && !event.held && event.ready) {
-            const float share=rage?std::clamp(bar/100,0.f,1.f):1.f;
+            const float share=std::clamp(bar/100,0.f,1.f);
             blasts.push_back({load(memory,memory.load<std::uint32_t>(body+0x10)+0x30),std::max(t.blast_radius,1.f)*(.5f+.5f*share),.5f+.5f*share,0,0,body});
             say(*this,p,"Crashbreaker!");event.told=false;p.chain=0;
-            if(rage) { // Revenge: all of the boost goes into it.
-                // Once a crash: a rival caught in it fills the bar again.
-                real_to(memory,racer+0x608,0);p.spare=0;event.used=1;
-                real_to(memory,racer+0xCD4,std::max(real(memory,racer+0xCD4),2.5f));
+            cue(Sample::deep_impact,.8f,.5f);cue(Sample::tearing,.3f,.7f,.08f);cue(Sample::deep_impact,.5f,.35f,.16f); // A bang and its echo.
+            event.flight=std::max(t.breaker_steer,0.f);event.burning=4;event.flame=0;
+            // Revenge: all of the boost goes into it.
+            real_to(memory,racer+0x608,0);p.spare=0;event.boost=0;++event.used;
+            if(rage) { // Once a crash: a rival caught in it fills the bar again.
+                real_to(memory,racer+0xCD4,std::max(real(memory,racer+0xCD4),4.f));
             } else {
-                event.used=event.wrecks;
                 // The title ends a crash ten seconds in (300540+F4 is when it began). A blast buys six more.
                 real_to(memory,crash_session+0xF4,std::max(real(memory,crash_session+0xF4),elapsed-4));
                 real_to(memory,racer+0xCD4,std::max(real(memory,racer+0xCD4),7.f));
             }
         }
         event.held=held;
+        // At the top of its flight it is slow enough for the title to put it to sleep, up in the air.
+        if(event.burning>0 && slowest(memory,body)) store(memory,body+0x60,Vector{0,-.7f,0});
+        // The wreck burns as it flies.
+        if((event.burning-=dt)>0 && (event.flame-=dt)<=0 && bursts.size()<20) {
+            event.flame=.06f;bursts.push_back({load(memory,memory.load<std::uint32_t>(body+0x10)+0x30)+Vector{0,.3f,0},0,1.5f,true});
+        }
     }
     // Blasts whose time has come: the traffic they catch is wrecked by the title's own routine.
     for(std::size_t i=0;i<blasts.size();) {
@@ -183,12 +208,12 @@ void ParadiseDrive::mode_step(Memory& memory,std::uint32_t racer) {
             const auto traffic=manager+n*0x1F0;
             if(memory.load<std::uint32_t>(traffic+0x1A0) || memory.load<std::uint32_t>(traffic+0x190)>=0x15) continue;
             const auto gap=load(memory,traffic+0x30)-blast.place;
-            if(finite(gap) && length(gap)<reach*.75f) caught.push_back({racer,traffic});
+            if(finite(gap) && length(gap)<reach) caught.push_back({racer,traffic});
         }
         effect(3,racer,blast.place,100);
         for(unsigned n=0;n<4;++n) effect(0xB,racer,blast.place+Vector{random()*2,.5f+random()*.4f,random()*2},1,{random()*3,4,random()*3});
-        if(bursts.size()<12) bursts.push_back({blast.place+Vector{0,.4f,0},0,reach*.3f});
-        for(auto& view:views) if(view.racer==racer) view.impact=std::max(view.impact,2*blast.strength);
+        if(bursts.size()<12) bursts.push_back({blast.place+Vector{0,.4f,0},0,reach*.45f});
+        for(auto& view:views) if(view.racer==racer) view.impact=std::max(view.impact,3*blast.strength);
         exploding.push_back(blast);blasts.erase(blasts.begin()+std::ptrdiff_t(i));
     }
     if(!rage) return;
@@ -230,7 +255,7 @@ void ParadiseDrive::mode_step(Memory& memory,std::uint32_t racer) {
         if(memory.load<std::uint32_t>(it+0xCD0)) {if(real(memory,it+0xCD4)>t.rage_rival_seconds) real_to(memory,it+0xCD4,t.rage_rival_seconds);continue;}
         if(!crashed) p.rival(it).next_attack-=dt*std::max(t.rage_anger-1,0.f);
     }
-    pack(memory,p,body);
+    pack(memory,p,body);rage_note(memory,p,body);
 }
 namespace {
 // Which way you are going along the road, and what is to the right of that.
@@ -240,6 +265,35 @@ Going going(const Memory& memory,std::uint32_t body) {
     Going out;out.here=load(memory,matrix+0x30);out.pace=length(velocity);
     out.way=unit_flat(out.pace>10?velocity:load(memory,matrix+0x20));out.right={out.way[2],0,-out.way[0]};return out;
 }
+// How far ahead along the road (+D30) once it is not simply beside you.
+float along_road(const Memory& memory,std::uint32_t it,float straight,float far) {
+    const float track=real(memory,it+0xD30);return far>60 && std::isfinite(track) && std::abs(track)>30?track:straight;
+}
+}
+bool ParadiseDrive::rival_slides(const Memory& memory,std::uint32_t it) const {
+    if(!raging(memory) || event.over || !event.racer) return false;
+    for(const auto& p:players) if(p.racer==event.racer) for(const auto& rival:p.rivals) if(rival.racer==it) return rival.slide && rival.pack;
+    return false;
+}
+// For checking a race afterwards: where the rivals were.
+void ParadiseDrive::rage_note(const Memory& memory,Player& p,std::uint32_t body) {
+    if(tuning.rage_log<=0 || tuning_path.empty()) return;
+    const float now=real(memory,event.racer+0x14);if(!std::isfinite(now)) return;
+    if(now<noted_at) {noted=noted_near=0;noted_at=0;}
+    if(now<noted_at+1 && noted) return;
+    static unsigned lines=0;if(++lines>7200) return; // Two hours.
+    std::ofstream out(tuning_path.parent_path()/"road-rage-log.txt",lines==1?std::ios::trunc:std::ios::app);if(!out) return;
+    if(!noted) out<<"\nRoad Rage. Seconds, your speed, then for each rival: metres along the road from you (- is behind), its speed, and D driving, S brought back, F far off, X wrecked.\n";
+    const auto you=going(memory,body);unsigned close=0;out<<std::format("{:6.1f}  {:3.0f} mph{} ",now,you.pace/mph,memory.load<std::uint32_t>(event.racer+0xCD0)?" (crashed)":"");
+    for(std::uint32_t it=0x464220;it<0x470460;it+=0x3090) {
+        const auto b=memory.load<std::uint32_t>(it+8);const auto m=b?memory.load<std::uint32_t>(b+0x10):0;
+        if(memory.load<std::uint32_t>(it+4)==UINT32_MAX || !m) continue;
+        const auto gap=load(memory,m+0x30)-you.here;const float far=length(gap),along=along_road(memory,it,dot(gap,you.way),far);const auto& rival=p.rival(it);
+        const bool wreck=memory.load<std::uint32_t>(it+0xCD0)!=0;if(!wreck && std::abs(along)<60) ++close;
+        out<<std::format(" | {:+5.0f} m {:3.0f} mph {}",along,length(load(memory,b+0x60))/mph,wreck?'X':rival.slide?'S':rival.on_rails?'F':'D');
+    }
+    ++noted;if(close>=2) ++noted_near;noted_at=now;
+    out<<std::format(" | two or more within 60 m: {}% of the race so far\n",noted_near*100/noted);
 }
 // Paradise's Road Rage: the nearest two rivals come beside you and attack, the rest keep
 // a little way ahead, so that wherever you look there is somebody to take down.
@@ -251,7 +305,7 @@ void ParadiseDrive::pack(Memory& memory,Player& p,std::uint32_t body) {
         if(memory.load<std::uint32_t>(it+4)==UINT32_MAX || !m) continue;
         auto& rival=p.rival(it);const auto gap=load(memory,m+0x30)-you.here;
         const bool in=!memory.load<std::uint32_t>(it+0xCD0) && !finished(memory,it) && finite(gap) && finite(you.way);
-        if(!in) {rival.pack=rival.leads=false;rival.lane=0;continue;}
+        if(!in) {rival.pack=rival.leads=rival.slide=false;rival.lane=rival.late=0;continue;}
         // The one beside you already, and one with a score to settle, go first.
         near.push_back({&rival,dot(gap,you.way),dot(gap,you.right),length(gap)-(rival.leads?8.f:0.f)-(rival.grudge>0?10.f:0.f)});
     }
@@ -259,6 +313,21 @@ void ParadiseDrive::pack(Memory& memory,Player& p,std::uint32_t body) {
     const auto room=[&](float hand) { // Between you and a car's width beyond its place.
         const auto from=you.here+Vector{0,.6f,0};return open_way(memory,body,from,from+you.right*(hand*(t.rage_beside+1.8f)))>=1;
     };
+    const float dt=real(memory,0x598188);const bool crashed=memory.load<std::uint32_t>(event.racer+0xCD0)!=0;
+    if(!crashed && finite(you.here) && you.pace>5 && (crumbs.empty() || length(you.here-crumbs.back().at)>6)) {
+        crumbs.push_back({you.here,you.pace});if(crumbs.size()>120) crumbs.pop_front();
+    }
+    // The view looks back, or at a wreck somewhere: a rival brought back could be seen.
+    const bool seen=views[0].back || views[0].in_takedown;
+    for(auto& [rival,along,aside,wants]:near) {
+        rival->proven=0;float nearest=25;const auto m=memory.load<std::uint32_t>(memory.load<std::uint32_t>(rival->racer+8)+0x10);const auto at=load(memory,m+0x30);
+        for(const auto& crumb:crumbs) if(const float away=length(crumb.at-at);away<nearest) {nearest=away;rival->proven=crumb.pace;}
+        const float behind=-along_road(memory,rival->racer,along,length(at-you.here));
+        const bool far=t.rage_far>0 && t.rage_stick>0 && behind>std::max(t.rage_far,40.f) && !seen && (!crashed || behind>150);
+        rival->late=far?rival->late+dt:0;
+        if(rival->late>.5f) rival->slide=true;
+        if(behind<35 || (seen && behind<150) || t.rage_far<=0) rival->slide=false;
+    }
     const bool right=room(1),left=room(-1);unsigned leads=0;std::array<bool,2> taken{};
     for(auto& [rival,along,aside,wants]:near) {
         const bool lead=float(leads)<t.rage_attackers;rival->pack=true;rival->leads=lead;if(lead) ++leads;
@@ -291,16 +360,17 @@ void ParadiseDrive::rival_pace(Memory& memory,std::uint32_t it,bool rails) {
     if(!finite(gap) || !finite(now) || !finite(you.way) || !std::isfinite(you.pace)) return;
     const bool crashed=memory.load<std::uint32_t>(me+0xCD0)!=0;const float pace=crashed?0:you.pace;
     // Near you by where the cars are; further off along the track (+D30, ahead is positive).
-    const float track=real(memory,it+0xD30),far=length(gap),along=far>60 && std::isfinite(track) && std::abs(track)>30?track:dot(gap,you.way);
+    const float far=length(gap),along=along_road(memory,it,dot(gap,you.way),far);
     const float missing=rival.place-along,size=std::abs(missing),most=std::max(t.rage_close_mph,0.f)*mph;
     float closing=std::min({most,1.3f*size,std::sqrt(24*size)});
-    if(rails && missing>150) closing=std::clamp(size-120,most,std::max(t.rage_return_mph*mph,most));
+    if(rails && missing>150) closing=std::clamp(size-120,most,std::max(t.rage_back_mph*mph,most));
+    if(rails && rival.slide) closing=std::clamp((-along-30)*2.5f,most*.9f,std::max(t.rage_back_mph*mph,most)); // Out of your sight: back at once.
     // OURS: Paradise lets those ahead drive off while you are slow or crashed; here they wait.
     float want=std::max(pace+std::copysign(closing,missing),missing>20?60*mph:14.f);
     if(rails) {
         const float speed=real(memory,b+0x134);if(!std::isfinite(speed)) return;
         if(!rival.on_rails) {rival.on_rails=true;rival.rail=speed;}
-        const float step=t.rage_stick*(missing>150?2:1)*dt;
+        const float step=rival.slide?1000:t.rage_stick*(missing>150?2:1)*dt;
         rival.rail=std::clamp(want,rival.rail-step,rival.rail+step);
         real_to(memory,b+0x134,rival.rail);real_to(memory,it+0x2FF8,rival.rail);
         const float top=rival.top>0?rival.top:real(memory,b+0xDA4),needs=rival.rail/mph+2;
@@ -316,12 +386,15 @@ void ParadiseDrive::rival_pace(Memory& memory,std::uint32_t it,bool rails) {
     // What the title thinks this bend can be taken at, and traffic in its way, still count.
     const float bend=real(memory,it+0x1FFC),block=real(memory,it+0x2124);
     if(std::isfinite(bend) && bend>8) {
-        want=std::min(want,std::max(bend*1.1f,std::min(missing>20?pace+20*mph:pace,bend*1.35f)));
+        // It may go as fast as you did in the same place: you have shown that it can be done.
+        want=std::min(want,std::max({bend*1.1f,std::min(missing>20?pace+20*mph:pace,bend*1.35f),rival.proven*1.08f}));
         if(std::isfinite(block) && block>=0 && block<bend*.9f) want=std::min(want,std::max(block*1.3f,8.f));
     }
     real_to(memory,it+0x2FF8,want);
     const bool air=memory.load<std::uint32_t>(b+0xBD4)!=0;const float speed=dot(now,nose),w=.75f*std::clamp((30-std::abs(along))/15,0.f,1.f);
     if(!air && speed>6 && speed>length(now)*.8f) push_body(memory,b,unit_flat(nose)*std::clamp(want-speed,-t.rage_stick*dt,t.rage_stick*dt),0,{0,1,0});
+    // OURS: at a speed its own driver would not dare, some help to hold the road.
+    if(!air && speed>bend && bend>8 && rival.attack<=0) push_body(memory,b,its_side*std::clamp(-dot(now,its_side),-6*dt,6*dt),0,{0,1,0});
     // Beside you: it steers for its place there, or at you when it attacks.
     if(w<=0 || far>40 || dot(nose,you.way)<.8f || pace<12 || memory.load<std::uint32_t>(it+0x20D4)) return;
     const float aside=dot(gap,you.right),missing_side=rival.lane*(rival.last_slam<1.5f?6.f:t.rage_beside)-aside;
@@ -334,11 +407,12 @@ void ParadiseDrive::rival_pace(Memory& memory,std::uint32_t it,bool rails) {
     if(std::isfinite(angle) && std::isfinite(own)) real_to(memory,it+0x2FE8,std::lerp(own,angle,w));
     if(!air && rival.attack<=0) push_body(memory,b,you.right*(std::clamp(over-dot(now,you.right),-3*dt,3*dt)*w),0,{0,1,0});
 }
+bool title_rival_slides(const Cpu& cpu,const Memory& memory,std::uint32_t racer) {return cpu.drive->rival_slides(memory,racer);}
 void title_rival_pace(Cpu& cpu,Memory& memory,std::uint32_t racer,bool rails) {
     HostFloatingScope floating(cpu.floating);cpu.drive->rival_pace(memory,racer,rails);
 }
 // The traffic caught is a wreck by now: throw everything near each blast, and light
-// the next ones. Big vehicles always go up; so do the two nearest others (OURS).
+// the next ones. Big vehicles always go up (OURS); so do the four nearest others, as in Burnout 3.
 void ParadiseDrive::blow(Memory& memory) {
     auto now=std::move(exploding);exploding.clear();
     const auto racer=memory.load<std::uint32_t>(0x2FE370);if(now.empty() || human(memory,racer)!=0) return;
@@ -351,16 +425,16 @@ void ParadiseDrive::blow(Memory& memory) {
             if(!finite(gap) || away>=blast.radius || !(mass>0)) return 1e9f;
             const auto out=away>.5f?unit_flat(gap):Vector{random(),0,random()};
             const float power=tuning.blast_push*blast.strength*share(away)*std::clamp(1500/mass,.12f,1.4f);
-            push_body(memory,body,out*(power*.8f)+Vector{0,power*.65f,0},power*.25f,unit(Vector{out[2],.3f*random(),-out[0]}));
+            launch(memory,body,out*(power*.8f)+Vector{0,power*.65f,0},power*.25f,unit(Vector{out[2],.3f*random(),-out[0]}));
             return away;
         };
         if(blast.source==own) {
             // Your own car goes up, and where the stick points.
             std::uint32_t set=0;const auto data=pad_data(memory,own,set);const auto matrix=memory.load<std::uint32_t>(own+0x10);
-            auto forward=unit_flat(views[0].crashed?views[0].crash_way*-1:load(memory,matrix+0x20));const auto right=cross(forward,Vector{0,1,0});
+            const auto forward=stick_ahead(memory,views[0],matrix);const auto right=cross(forward,Vector{0,1,0});
             float x=data?real(memory,data+0xB4):0,y=data?real(memory,data+0xB8):0;
             if(!std::isfinite(x) || !std::isfinite(y)) x=y=0;
-            push_body(memory,own,(right*std::clamp(x,-1.f,1.f)+forward*std::clamp(y,-1.f,1.f))*(tuning.blast_push*.5f)+Vector{0,tuning.blast_push*.5f*blast.strength,0},2,forward);
+            launch(memory,own,(right*std::clamp(x,-1.f,1.f)+forward*std::clamp(y,-1.f,1.f))*(tuning.blast_push*.5f)+Vector{0,tuning.breaker_lift*blast.strength,0},2.5f,forward);
         }
         struct Near {std::uint32_t body=0;float away=0;bool big=false;};std::vector<Near> near;
         const auto count=std::min(memory.load<std::uint32_t>(0x2FE370+0x128),32U);
@@ -374,7 +448,7 @@ void ParadiseDrive::blow(Memory& memory) {
         }
         std::ranges::sort(near,{},&Near::away);unsigned small=0;
         if(blast.generation<2) for(const auto& next:near) {
-            if(!next.big && small++>=2) continue;
+            if(!next.big && small++>=4) continue;
             if(exploded.size()>=10) break;
             exploded.push_back(next.body);
             blasts.push_back({{},blast.radius*.7f,blast.strength*.75f,.275f+random()*.125f,blast.generation+1,next.body});
@@ -441,13 +515,15 @@ std::vector<ParadiseDrive::Line> ParadiseDrive::lines(const Memory& memory) cons
         out.push_back({"Damage",600,36,16,1,white});out.push_back({std::to_string(hurt)+"%",600,52,30,1,hurt>=80?red:hurt>=50?yellow:white});
     }
     if(crashed && !event.totalled) {
-        if(event.ready) out.push_back({"Crashbreaker: press "+blast_keys,320,388,26,0,std::fmod(event.crash_time,.5f)<.3f?yellow:red});
-        else if(breaking(memory)) out.push_back({"Crashbreaker "+std::to_string(event.wrecks-std::min(event.used,event.wrecks))+" / "+std::to_string(unsigned(std::max(tuning.breaker_cars,1.f))),320,392,20,0,white});
-        else if(!event.used && !event.over && event.crash_time>.3f) out.push_back({"Crashbreaker: not enough boost",320,392,20,0,white});
+        if(event.flight>0) out.push_back({"Steer your wreck!",320,388,26,0,yellow});
+        else if(event.ready) out.push_back({"Crashbreaker "+std::to_string(unsigned(event.boost))+"%: press "+blast_keys,320,388,26,0,std::fmod(event.crash_time,.5f)<.3f?yellow:red});
+        else if(!event.over && event.crash_time>.3f && !(raging(memory) && event.used)) out.push_back({"Boost "+std::to_string(unsigned(event.boost))+"%: hit traffic to fill it",320,392,20,0,white});
+        if(!event.over && event.crash_time<6) out.push_back({"Steer: "+steer_keys,320,416,16,0,white});
     }
     return out;
 }
-// Fire from a blast: a ball that swells, darkens and goes, and a ring along the road.
+// What a blast throws out besides its fire, which is in flame_art.h: embers, and a ring along the road.
+constexpr Vector blast_hot{1,.9f,.6f},blast_fire{1,.45f,.08f},blast_ember{.6f,.08f,.02f};
 void ParadiseDrive::burst_triangles(const Lens& lens,std::vector<std::array<float,8>>& out) const {
     if(!(lens.far_plane>lens.near_plane) || !(lens.near_plane>0) || !(lens.wide>0) || !(lens.tall>0)) return;
     const float scale=lens.far_plane/(lens.far_plane-lens.near_plane);
@@ -455,20 +531,25 @@ void ParadiseDrive::burst_triangles(const Lens& lens,std::vector<std::array<floa
         const auto d=at-lens.eye;const float z=dot(d,lens.ahead);
         out.push_back({dot(d,lens.right)/lens.wide,dot(d,lens.up)/lens.tall,(z-lens.near_plane)*scale,z,tint[0],tint[1],tint[2],alpha});
     };
-    constexpr Vector hot{1,.9f,.6f},fire{1,.45f,.08f},ember{.6f,.08f,.02f};constexpr unsigned puffs=34,edges=10,ring=40;
+    constexpr auto hot=blast_hot,fire=blast_fire,ember=blast_ember;constexpr unsigned ring=40;
     for(const auto& burst:bursts) {
         const float life=burst.age/1.1f;if(life>=1 || burst.age<0) continue;
-        const float swell=1-(1-life)*(1-life)*(1-life);
-        for(unsigned i=0;i<puffs;++i) {
-            const float seed=float(i)*3.7f+burst.place[0];
-            const Vector way=unit(Vector{noise(seed),.35f+std::abs(noise(seed+40)),noise(seed+80)});
-            const float reach=burst.size*swell*(.35f+.65f*std::abs(noise(seed+120))),wide=burst.size*(.18f+.3f*swell)*(.7f+.3f*noise(seed+160));
-            const auto at=burst.place+way*reach+Vector{0,life*life*2.5f,0};
-            if(dot(at-lens.eye,lens.ahead)<lens.near_plane+wide*.5f) continue;
-            const auto tint=life<.25f?hot+(fire-hot)*(life*4):fire+(ember-fire)*((life-.25f)/.75f);const float alpha=.55f*(1-life)*(1-life*.5f);
-            for(unsigned e=0;e<edges;++e) {
-                const auto rim=[&](unsigned n) {const float a=float(n)*2*pi/edges;return at+(lens.right*std::cos(a)+lens.up*std::sin(a))*wide;};
-                corner(at,tint,alpha);corner(rim(e),tint,0);corner(rim(e+1),tint,0);
+        if(burst.trail) continue;
+        if(burst.size>8) {
+            // Embers, thrown out and falling.
+            for(unsigned i=0;i<60;++i) {
+                const float seed=float(i)*5.3f+burst.place[2];
+                const auto way=unit(Vector{noise(seed+7),.5f+std::abs(noise(seed+47)),noise(seed+87)})*(burst.size*(1.2f+1.4f*std::abs(noise(seed+127))));
+                const auto spot=[&](float t) {return burst.place+way*t+Vector{0,-4.9f*t*t,0};};
+                const auto head=spot(burst.age),tail=spot(std::max(burst.age-.05f,0.f));
+                if(head[1]<burst.place[1]-1 || dot(head-lens.eye,lens.ahead)<lens.near_plane+.3f || dot(tail-lens.eye,lens.ahead)<lens.near_plane+.3f) continue;
+                const float alpha=1-life;corner(tail,ember,0);corner(head+lens.right*.09f,hot,alpha);corner(head-lens.right*.09f,hot,alpha);
+            }
+            // Burnout 3 washes the picture orange for a moment. Once a blast, and gently.
+            if(const float wash=.3f*(1-burst.age/.22f);wash>0) {
+                const float z=lens.near_plane*1.5f;const auto middle=lens.eye+lens.ahead*z,x=lens.right*(lens.wide*z*1.1f),y=lens.up*(lens.tall*z*1.1f);
+                corner(middle-x-y,fire,wash);corner(middle+x-y,fire,wash);corner(middle+x+y,fire,wash);
+                corner(middle-x-y,fire,wash);corner(middle+x+y,fire,wash);corner(middle-x+y,fire,wash);
             }
         }
         const float spread=burst.age/.4f;if(spread>=1) continue;

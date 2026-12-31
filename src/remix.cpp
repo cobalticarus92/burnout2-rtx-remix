@@ -15,6 +15,7 @@ void Remix::vsync(bool) {}
 void Remix::options(const RemixOptions&) {}
 void Remix::race(const RemixRace&) {}
 void Remix::lights(std::vector<SceneLight>) {}
+void Remix::fire(std::vector<flame::Card>) {}
 void Remix::hide() {}
 bool Remix::ready() const {return false;}
 std::string Remix::status() const {return {};}
@@ -2296,6 +2297,43 @@ struct Remix::Impl {
             submit(instance);
         }
     }
+    // Flames of this mod. They shine by themselves and cover what is behind them. An additive
+    // card would get the runtime's level for lamp glows instead, which daylight washes out.
+    std::vector<flame::Card> flames;
+    std::uint64_t flame_paint(const flame::V& tint) {
+        constexpr std::uint64_t name=0xB2F1A3E000000001ULL;
+        std::array<float,3> color;std::uint64_t key=0xF1A3E;
+        // As little of its own light as still shows: next to nothing in the dark, a little by day.
+        float glow=1.5f;switch(current_hour()) {case Hour::night:case Hour::dusk:glow=.02f;break;case Hour::sunset:glow=.15f;break;case Hour::golden:glow=.5f;break;default:break;}
+        key=mix(key,std::bit_cast<std::uint32_t>(glow));
+        for(unsigned i=0;i<3;++i) {const auto step=std::lround(std::clamp(tint[i],0.f,1.f)*10);key=mix(key,std::uint64_t(step));color[i]=std::pow(float(step)/10,2.2f);}
+        const auto hash=handle_hash(key);if(materials.contains(hash)) return hash;
+        auto image=textures.find(name);
+        if(image==textures.end()) {
+            const auto& alpha=flame::ready_picture();std::vector<std::uint8_t> pixels(alpha.size()*4,255);for(std::size_t i=0;i<alpha.size();++i) pixels[i*4+3]=alpha[i];
+            remixapi_TextureInfo info{};info.sType=REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;info.hash=name;
+            info.width=info.height=flame::sheet;info.depth=1;info.mipLevels=1;info.format=REMIXAPI_FORMAT_R8G8B8A8_SRGB;info.data=pixels.data();info.dataSize=pixels.size();
+            remixapi_TextureHandle handle=nullptr;const auto code=api.CreateTexture(&info,&handle);check(code,"CreateTexture");
+            if(code!=REMIXAPI_ERROR_CODE_SUCCESS) return 0;
+            Texture made;made.hash=name;made.width=made.height=flame::sheet;made.alpha=true;made.last_used=frame;textures.emplace(name,std::move(made));
+        } else image->second.last_used=frame;
+        const auto path=std::format(L"0x{:016X}",name);
+        remixapi_MaterialInfo info{};info.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;info.hash=hash;info.spriteSheetRow=info.spriteSheetCol=1;info.filterMode=1;
+        info.albedoTexture=info.emissiveTexture=path.c_str();info.emissiveColorConstant=float3(color[0],color[1],color[2]);info.emissiveIntensity=glow;
+        remixapi_MaterialInfoOpaqueEXT opaque{};opaque.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;opaque.albedoConstant=float3(.5,.5,.5);opaque.opacityConstant=1;
+        opaque.roughnessConstant=1;opaque.thinFilmThickness_value=200;opaque.useDrawCallAlphaState=1;opaque.alphaTestType=7;info.pNext=&opaque;
+        remixapi_MaterialHandle handle=nullptr;const auto code=api.CreateMaterial(&info,&handle);check(code,"CreateMaterial");
+        if(code!=REMIXAPI_ERROR_CODE_SUCCESS) return 0;
+        Material made;made.hash=hash;made.texture=name;made.last_used=frame;made.surface=Surface::additive;made.track=race.track;materials[hash]=made;return hash;
+    }
+    void draw_flames() {
+        Blend blend;blend.blend=blend.textured=blend.modulate=true;blend.source=vulkan_factor(0x302);blend.destination=vulkan_factor(0x303); // As the game numbers them: unconverted, the cards are solid squares.
+        for(const auto& card:flames) {
+            const auto paint=flame_paint(card.tint);if(!paint) return;
+            std::array<Vector,4> corner;for(unsigned c=0;c<4;++c) for(unsigned a=0;a<3;++a) corner[c][a]=card.corner[c][a];
+            draw_card(paint,blend,corner,card.uv,{card.tint[0],card.tint[1],card.tint[2],card.alpha});
+        }
+    }
     // Undoes the projection the game applied, corner by corner.
     unsigned draw_unprojected(const Matrix& camera,const std::array<double,2>& lens) {
         unsigned total=0;if(!clip_depth) return total;
@@ -2523,7 +2561,7 @@ struct Remix::Impl {
     void update_lights(const Vector& eye) {
         if(!api.CreateLight || !api.UpdateLightDefinition || !api.DestroyLight) return;
         const auto hour=current_hour();const bool dark=hour==Hour::night || hour==Hour::dusk;
-        unsigned sent=0,lit=0;std::array<unsigned,8> kinds{};
+        unsigned sent=0,lit=0;std::array<unsigned,9> kinds{};
         auto everything=own_lights.empty()?reported:own_lights;gather_fixtures(eye,everything);
         for(const auto& light:everything) {
             const auto known=shining.find(light.id);const bool lamp=light.kind==LightKind::lamp;
@@ -2548,8 +2586,9 @@ struct Remix::Impl {
             case LightKind::indicator:candela=160;break;
             case LightKind::reverse:candela=200;break;
             case LightKind::beacon:candela=length({light.direction[0],light.direction[1],light.direction[2]})>.5?6000:900;radius=.08f;break;
+            case LightKind::blast:candela=9000.*light.size;radius=.8f;break; // OURS: an explosion, by the size of its fireball.
             }
-            if(!lamp && light.kind!=LightKind::fixture) candela*=options.vehicles/100.*vehicle_gain;
+            if(!lamp && light.kind!=LightKind::fixture && light.kind!=LightKind::blast) candela*=options.vehicles/100.*vehicle_gain;
             if(light.radius>0) radius=light.radius;
             candela*=light.level;
             if(candela<=0 && known==shining.end()) continue;
@@ -2887,7 +2926,7 @@ struct Remix::Impl {
     }
     void reset_frame() {
         instances.clear();points.clear();sprites.clear();occurrences.clear();clip_depth.reset();ports.clear();
-        depth_draws=skipped=created=decals=cards=last_port=0;depth_written=false;dump_lines.clear();prepared.reset();++frame;
+        depth_draws=skipped=created=decals=cards=last_port=0;depth_written=false;flames.clear();dump_lines.clear();prepared.reset();++frame;
     }
     void hide() {if(visible) {ShowWindow(window,SW_HIDE);visible=false;}}
     void show() {
@@ -3049,7 +3088,7 @@ struct Remix::Impl {
             submit(item.instance);++kept;++i;
         }
         finish_fixed();
-        dropped_glows=0;draw_particles(*camera,lens);const auto billboards=draw_unprojected(*camera,lens);
+        dropped_glows=0;draw_flames();draw_particles(*camera,lens);const auto billboards=draw_unprojected(*camera,lens);
         if(recording()) note(std::format("glows left out: {}",dropped_glows));
         if(const Timer timer(costs[cost_overlay]);overlay && !overlay->rgba.empty())
             check(api.DrawScreenOverlay(overlay->rgba.data(),overlay->width,overlay->height,REMIXAPI_FORMAT_R8G8B8A8_UNORM,1),"DrawScreenOverlay");
@@ -3155,6 +3194,7 @@ void Remix::race(const RemixRace& race) {
     impl_->race=race;
 }
 void Remix::lights(std::vector<SceneLight> lights) {impl_->reported=std::move(lights);}
+void Remix::fire(std::vector<flame::Card> puffs) {impl_->flames=std::move(puffs);}
 void Remix::vsync(bool enabled) {impl_->variable("rtx.enableVsync",enabled?"1":"0");}
 std::string Remix::status() const {return impl_->message;}
 }

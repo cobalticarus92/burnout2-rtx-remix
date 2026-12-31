@@ -171,6 +171,7 @@ void title_race_finish(Cpu&,Memory&,std::uint32_t racer);
 void title_starting_boost(Cpu&,Memory&,std::uint32_t vehicle);
 void title_drive_begin(Cpu&,Memory&,std::uint32_t racer);
 void title_rival_pace(Cpu&,Memory&,std::uint32_t racer,bool rails);
+bool title_rival_slides(const Cpu&,const Memory&,std::uint32_t racer);
 void title_drive_end(Cpu&,Memory&,std::uint32_t racer);
 std::uint32_t title_car_contact(Cpu&,Memory&,std::uint32_t first,std::uint32_t second,float impulse);
 void title_racer_crash(Cpu&,Memory&,std::uint32_t racer);

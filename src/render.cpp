@@ -2583,7 +2583,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
     if(r.layers && r.width==main.width && r.height==main.height &&
        r.targets.at(r.current_target).color_format==SurfaceColor::rgba8 && state.color_mask) {
         if(r.layer_target!=r.current_target) {r.layers->invalidate();r.layer_scene=false;r.ao_scene_depth=false;r.layer_target=r.current_target;}
-        const bool screen=program && program->screen_space;
+        const bool screen=program?program->screen_space:(!streams && state.over_scene); // Our own explosions come without a program.
         r.ao_scene_only=!screen && state.depth_test;
         if(r.ao_scene_only && state.depth_write) r.ao_scene_depth=true;
         // Menu/video backgrounds can be opaque screen-space copies without

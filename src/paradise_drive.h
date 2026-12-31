@@ -1,5 +1,6 @@
 #pragma once
 #include "paradise_car.h"
+#include "flame_art.h"
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -217,9 +218,8 @@ struct DriveTuning {
     X(crash_slow_every,3,"Paradise's rule: every third big crash slows time. Ours is a quarter speed; its near-freeze is not possible here. 0 is never") \
     X(crash_slow_mph,70,"OURS. Speed that counts as a big crash") \
     X(crash_slow_seconds,1,"OURS. How long that lasts") \
-    X(flame_length,1.5,"OURS. Length of the boost flames, m") \
-    X(flame_width,.2,"OURS. Width at the pipe, m") \
-    X(flame_colour,0,"Paradise has three boosts: 0 yellow, 1 red, 2 green. The exact tints are OURS") \
+    X(flame_length,.25,"OURS, by a picture of Burnout 3: an ion pulse at the pipes. Its length, m") \
+    X(flame_width,.06,"OURS. Half the width of the bright middle, m; the soft glow around it is about twice as wide") \
     X(flame_fade,.75,"Paradise default. Seconds the flames take to die out") \
     X(pipe_apart,.5,"OURS. Pipes this share of the way from the middle to the rear wheels") \
     X(pipe_height,.02,"OURS. Pipe height above the middle of the rear wheels, m") \
@@ -270,7 +270,7 @@ struct DriveTuning {
     X(wall_spin,.75,"Paradise takes three quarters off a wall's kick. Share of the spin from a glancing wall hit that is taken away") \
     X(wall_crash_mph,90.6,"Paradise default. Speed straight into a wall that wrecks you; 0 uses Burnout 2's 61") \
     X(paradise_contact,1,"1 judges slams, shunts and paint by Paradise's rules and numbers, 0 by the Burnout 3 style ones above") \
-    X(aftertouch,1,"Burnout 3 rule with Paradise's force. How strongly the stick steers your wreck while you hold boost; 0 is off") \
+    X(aftertouch,1,"Burnout 3 rule with Paradise's force. How strongly the stick steers your wreck, from the moment you crash; 0 is off") \
     X(impact_time,1,"Burnout 3 rule. 1 slows time while you hold boost in a crash (one player)") \
     X(tailgate_boost,8,"Burnout 3 rule, OURS number. Boost per second for sitting behind a rival") \
     X(tailgate_range,12,"Burnout 3 rule, OURS number. How close that is, m") \
@@ -295,16 +295,21 @@ struct DriveTuning {
     X(rage_attackers,2,"Paradise's. How many of them come right beside you at once") \
     X(rage_wait_ahead,30,"Paradise's. How far ahead of you the others keep, m") \
     X(rage_beside,3.5,"Paradise's. How far to your side the attackers drive, middle to middle, m") \
-    X(rage_return_mph,134,"OURS. The same as rage_close_mph for one left out of sight far behind; Paradise puts it back near you instead") \
+    X(rage_far,60,"OURS. A rival further behind you than this, m, is brought back close while you cannot see it, as in Paradise; 0 leaves it to catch up by driving") \
+    X(rage_back_mph,300,"OURS. How much faster than you it is brought back") \
+    X(rage_log,1,"1 writes how far the rivals are from you, once a second, to road-rage-log.txt beside this file") \
     X(rage_crash_damage,18,"OURS. Damage out of 100 from a crash, from being taken down, and from a slam") \
     X(rage_taken_damage,25,"") \
     X(rage_slam_damage,2,"") \
     X(rage_weight,1,"OURS. How much a car's weight counts for damage: 1 in full, 0 all cars alike") \
     X(rage_critical,70,"OURS. Damage out of 100 from which you are warned") \
-    X(breaker_cars,5,"OURS. Crashbreaker: cars to wreck for each blast") \
-    X(breaker_boost,25,"OURS. In Road Rage: least boost for a blast; a full bar gives the widest") \
+    X(breaker_fill,20,"OURS. Boost for every car you wreck in a crash, percent of a bar (Crashbreaker and Road Rage)") \
+    X(breaker_boost,25,"OURS. Least boost for a Crashbreaker; a full bar gives the widest and strongest") \
     X(blast_radius,30,"Burnout 3 rule. How far a full blast reaches, m") \
-    X(blast_push,14,"OURS. How fast it throws a car beside it, m/s")
+    X(blast_push,26,"OURS, twice what your own wreck gets: Burnout 3's proportion. How fast it throws a car beside it, m/s") \
+    X(breaker_lift,13,"OURS; Burnout 3 also throws your own wreck straight up. How fast, m/s") \
+    X(breaker_steer,.9,"Burnout 3 rule. After a blast time slows and the stick steers harder, for this long in game time") \
+    X(breaker_steer_push,2,"OURS. How many times harder the stick steers a wreck in the air than one on the road")
 #define X(name,value,help) float name=float(value);
     B2_DRIVE_VALUES(X)
 #undef X
@@ -312,6 +317,7 @@ struct DriveTuning {
 class ParadiseDrive {
 public:
     bool handling=false,takedowns=false,camera=false,takedown_camera=false,flames=false;
+    std::array<float,3> flame_tint{1,.55f,.1f}; // Of the boost flames; the menu's.
     bool takedown_orbit=false,crash_shots=true; // Burnout 3's takedown view instead of Paradise's; more than one crash view.
     bool traffic_checks=true;float steady=.35f; // Camera shake, as a share of Paradise's.
     bool any() const {return handling || takedowns || camera || flames || chosen;}
@@ -322,6 +328,10 @@ public:
     bool raging(const Memory&) const;
     struct Player;
     void pack(Memory&,Player&,std::uint32_t body); // Road Rage: who attacks and who waits, once a step.
+    bool rival_slides(const Memory&,std::uint32_t racer) const; // It is out of sight and too far behind: no physics until it is back.
+    void rage_note(const Memory&,Player&,std::uint32_t body);
+    struct Crumb {std::array<float,3> at{};float pace=0;};std::deque<Crumb> crumbs; // Your way through the last bends.
+    unsigned noted=0,noted_near=0;float noted_at=0;
     void rival_pace(Memory&,std::uint32_t racer,bool rails); // Then its speed and steering, where the title sets them.
     bool breaking(const Memory&) const;
     bool special(const Memory& memory) const {return chosen && (raging(memory) || breaking(memory));}
@@ -342,15 +352,17 @@ public:
     std::vector<std::uint32_t> crash_now(const Memory&) const; // Who crashed at this point and has not yet.
     bool crash_soon(const Memory&,std::uint32_t racer) const;
     float race_clock=0; // The last race time seen; it falls when another race begins.
-    std::string blast_keys="gear up or down"; // The buttons for it, by the names on the player's own keyboard or pad.
+    std::string steer_keys="left stick",blast_keys="gear up or down"; // The buttons for it, by the names on the player's own keyboard or pad.
     struct MenuItem {std::uint32_t text=0,flags=0,type=0,mode=0;};
     struct Menu {std::uint32_t column=0;unsigned first=0;std::vector<MenuItem> all;} menu;
     std::uint32_t title_entry=0,title_text=0; // The results page's own heading, to put back.
     struct Event {
         std::uint32_t racer=0;float elapsed=0,left=0,damage=0,slam_seen=1000,over_time=0,smoke=0,crash_time=0;
-        unsigned takedowns=0,medal=0;std::uint32_t wrecks=0,used=0;
+        unsigned takedowns=0,medal=0;std::uint32_t wrecks=0,used=0,paid=0;float boost=0; // Wrecks already paid out as boost, and the bar in percent.
+       
         unsigned warned=0;bool critical=false; // What has been said about the clock and the damage.
         bool begun=false,over=false,totalled=false,held=true,ready=false,told=false,circling=false;
+        float flight=0,burning=0,flame=0; // After a blast of your own: time left to steer, and to burn.
         float angle=0,pace=0,high=0; // The look at a totalled car.
     } event;
     struct Blast {std::array<float,3> place{};float radius=0,strength=0,delay=0;unsigned generation=0;std::uint32_t source=0;};
@@ -358,7 +370,7 @@ public:
     struct Caught {std::uint32_t racer=0,traffic=0;};
     std::vector<Caught> caught; // Traffic a blast wrecks; presentation runs the title's own routine.
     std::vector<std::uint32_t> exploded;
-    struct Burst {std::array<float,3> place{};float age=0,size=0;};
+    struct Burst {std::array<float,3> place{};float age=0,size=0;bool trail=false;}; // A trail is fire left behind by a burning wreck.
     std::vector<Burst> bursts;
     bool finish_race=false; // Presentation runs the title's own finish.
     void mode_step(Memory&,std::uint32_t racer);
@@ -386,6 +398,7 @@ public:
         // Road Rage: where it wants to be along the road from you and on which side, and
         // whether it is one of those attacking. Then its speed while the title moves it without physics.
         float place=0,lane=0,rail=0,top=0,raised=0;bool pack=false,leads=false,roomy=true,on_rails=false;
+        bool slide=false;float late=0,proven=0; // Being brought back; how long it has been too far behind; how fast you drove where it is now.
         float spin=0,spin_way=0,spin_size=0; // Hit from behind: how long its tail still swings, which way, how hard.
         bool ahead=false,known=false,revenge=false;unsigned slams=0;
         bool called=false; // Its warning as ready to finish has sounded.
@@ -460,6 +473,10 @@ public:
     std::vector<Message> messages;
     std::vector<Message> later; // For when the takedown's own words are over.
     std::vector<std::string> notes;
+    // Words for a Crash junction, which has no race text of its own: Presentation draws
+    // them with the title's burning letters.
+    struct Shout {std::string text;float age=0;} shout;
+    static constexpr float shout_seconds=2;
     float display=1; // How much of the rest of the screen display is shown.
     float hidden_for=0;bool hiding=false;
     // A longer boost bar is named only once the takedown's own words and view are over.
@@ -516,14 +533,18 @@ public:
         std::uint32_t racer=0;bool lit=false;float age=0,fade=0,clock=0,strength=0;
         std::array<float,3> place{},side{},up{},ahead{};
         std::array<std::array<float,3>,4> pipes{};unsigned count=0; // In the car's own axes.
-        float gas=0,pop=0;
+        float gas=0,pop=0,low=0; // Low: 1 as the boost runs out.
     };
     std::array<Flame,4> fires;
     void burn(const Memory&,float seconds); // Once per drawn frame, with the cars where they are drawn.
     struct Lens {std::array<float,3> eye{},right{},up{},ahead{};float wide=1,tall=1,near_plane=.1f,far_plane=1000;};
-    // Triangles for the flames: x y z w in clip space, then r g b a.
-    std::vector<std::array<float,8>> fire_triangles(const Lens&) const;
+    // The fire itself, boost and blasts, as cards of the sheet in flame_art.h.
+    std::vector<flame::Card> fire_cards(const std::array<float,3>& eye) const;
+    // Triangles for them: x y z w in clip space, r g b a, then u v.
+    static std::vector<std::array<float,10>> card_triangles(const Lens&,const std::vector<flame::Card>&);
+    // What else a blast throws out: x y z w in clip space, then r g b a.
     void burst_triangles(const Lens&,std::vector<std::array<float,8>>&) const;
+    std::vector<std::array<float,8>> blast_triangles(const Lens& lens) const {std::vector<std::array<float,8>> out;burst_triangles(lens,out);return out;}
     float random();
 private:
     std::vector<std::array<float,3>> shake;

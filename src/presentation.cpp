@@ -122,6 +122,11 @@ void title_sample(Cpu& cpu,Memory& memory,const ParadiseDrive::Cue& cue) {
     const auto sample=memory.load<std::uint32_t>((place&0x10000?crash:display)+(place&0xFFFF));if(!sample) return;
     original_call(cpu,memory,0xCCED0,display,{sample,std::bit_cast<std::uint32_t>(cue.volume),std::bit_cast<std::uint32_t>(cue.pitch),0});
 }
+// The sixty pictures of fire behind the title's burning letters are there (2A781 loads them).
+bool burning_ready(const Memory& memory) {
+    for(std::uint32_t i=0;i<60;++i) if(!memory.load<std::uint32_t>(0x4CB5D0+i*4)) return false;
+    return true;
+}
 // The title's big race text, the one that says Burnout! and Final Lap: its font,
 // place, burning letters and fade. False where this mode has not put it up.
 bool title_message(Cpu& cpu,Memory& memory,unsigned player,std::string_view text) {
@@ -245,7 +250,11 @@ void Presentation::camera(Cpu& cpu,std::uint32_t wrapper,unsigned controller,Mem
         // Once a step, whoever's camera it is.
         if(racer==memory->load<std::uint32_t>(0x2FE370)) for(const auto& cue:cpu.drive->due_cues(1/60.f)) title_sample(cpu,*memory,cue);
         for(auto& message:std::exchange(cpu.drive->messages,{}))
-            if(!title_message(cpu,*memory,message.player,message.text) && cpu.drive->notes.size()<8) cpu.drive->notes.push_back(std::move(message.text));
+            if(!title_message(cpu,*memory,message.player,message.text)) {
+                auto& drive=*cpu.drive;
+                if(drive.breaking(*memory) && drive.storage && burning_ready(*memory)) drive.shout={std::move(message.text),0};
+                else if(drive.notes.size()<8) drive.notes.push_back(std::move(message.text));
+            }
     }
 }
 void Presentation::camera_cut(Cpu& cpu,std::uint32_t wrapper) {
@@ -749,7 +758,8 @@ float text_measure(const Memory& memory,std::uint32_t font,std::string_view text
     const auto value=[&](std::uint32_t at) {return std::bit_cast<float>(memory.load<std::uint32_t>(at));};
     float wide=0;for(std::size_t i=0;i<text.size();++i) {
         const auto glyph=glyphs+std::uint32_t(std::uint8_t(text[i]))*20;wide+=value(glyph+8);
-        wide+=i?value(glyph+0xC):text.size()>1?value(glyph+0x10):0;
+        if(i) wide+=value(glyph+0xC);
+        if(i+1<text.size()) wide+=value(glyph+0x10);
     }
     return wide*value(font+0x1194);
 }
@@ -759,6 +769,28 @@ void draw_text(Cpu& cpu,Memory& memory,std::uint32_t font,std::uint32_t text,flo
     const auto store=cpu.registers[esp]-0x1000+0x100;
     for(unsigned n=0;n<8;++n) {memory.store(store+n*4,std::bit_cast<std::uint32_t>(place[n]));memory.store(store+0x20+n*4,look[n]);}
     original(cpu,memory,0xBFE70,store,store+0x20);
+}
+// Burnout!'s burning letters (22A60) where the title has no race text: the same font, size,
+// height and outline as 1ADA7 gives that one, wiped in over .4 s and faded out over the last .3.
+void burning_line(Cpu& cpu,Memory& memory,std::uint32_t text) {
+    constexpr std::uint32_t font=0x317900;auto& drive=*cpu.drive;const auto& shout=drive.shout;
+    if(shout.text.empty() || !burning_ready(memory)) return;
+    const auto number=[&](std::uint32_t at,float low,float high,float other) {const float v=std::bit_cast<float>(memory.load<std::uint32_t>(at));return v>=low && v<=high?v:other;};
+    const auto words=std::string_view(shout.text).substr(0,47);
+    for(std::uint32_t i=0;i<48;++i) memory.store<std::uint8_t>(text+i,i<words.size()?std::uint8_t(words[i]):std::uint8_t{});
+    const float measure=text_measure(memory,font,words),high=number(0x4D4D28,8,120,36),wide=measure*high;
+    if(!std::isfinite(wide) || !(wide>0) || wide>900) return;
+    auto* layout=cpu.hud_layout;const bool fits=layout && layout->enabled;
+    const float scale=fits?layout->scale:1,middle=320*scale+(fits?(layout->root_x+320*layout->root_scale)*(1-scale):0);
+    const float outline=number(0x4D4C4C,.1f,10,1.2f),fade=std::clamp((ParadiseDrive::shout_seconds-shout.age)/.3f,0.f,1.f);
+    const std::array<float,8> place{middle-wide*scale*.5f,number(0x4D1F20,1,400,115),wide*scale,high,0,0,0,255*fade*drive.display};
+    const std::array<std::uint32_t,8> look{font,text,std::bit_cast<std::uint32_t>(1/measure),std::bit_cast<std::uint32_t>(outline/(wide*scale)),std::bit_cast<std::uint32_t>(outline/high),
+        std::uint32_t(std::max(shout.age,0.f)*60)%60,std::bit_cast<std::uint32_t>(std::max(1-2.5f*shout.age,0.f))};
+    const auto store=cpu.registers[esp]-0x1000+0x100;const float kept=layout?layout->draw_scale:1;
+    for(unsigned n=0;n<8;++n) {memory.store(store+n*4,std::bit_cast<std::uint32_t>(place[n]));memory.store(store+0x20+n*4,look[n]);}
+    if(layout) layout->draw_scale=scale;
+    original(cpu,memory,0x22A60,store,store+0x20);
+    if(layout) layout->draw_scale=kept;
 }
 // Road Rage and Crashbreaker speak through the title's own font, before the first
 // piece of the race display each frame.
@@ -781,6 +813,7 @@ void mode_lines(Cpu& cpu,Memory& memory) {
         text+=room;
     }
     if(layout) layout->draw_scale=kept;
+    if(text+room<=drive.storage+0x1000) burning_line(cpu,memory,text);
 }
 // Our rows can make the main menu longer than it shows: dots where there is more.
 void menu_dots(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {

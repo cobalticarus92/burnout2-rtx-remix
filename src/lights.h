@@ -5,7 +5,7 @@
 
 namespace b2 {
 class Memory;
-enum class LightKind : std::uint8_t {lamp,headlight,tail,brake,indicator,reverse,beacon,fixture};
+enum class LightKind : std::uint8_t {lamp,headlight,tail,brake,indicator,reverse,beacon,fixture,blast};
 // One thing in the game's world that gives light, in the game's own coordinates.
 struct SceneLight {
     std::uint64_t id=0;                 // The same light keeps its number from frame to frame.

@@ -4,6 +4,7 @@
 #include <bit>
 #include <charconv>
 #include <cmath>
+#include <format>
 #include <fstream>
 #include <numbers>
 #include <sstream>
@@ -842,7 +843,7 @@ void crash_take(Memory& memory,ParadiseDrive& drive,ParadiseDrive::View& view,st
     view.crash_time+=seconds;view.take_time+=seconds;
     const float rolled=std::acos(std::clamp(dot(roof,view.roof),-1.f,1.f))/dt;view.roof=roof;
     if(std::isfinite(rolled)) view.tumble+=(rolled-view.tumble)*(1-std::pow(.9f,dt*60)); // Paradise's smoothing.
-    bool steered=false;for(const auto& p:drive.players) if(p.racer==racer) steered=p.touched>0 || p.impact_time;
+    bool steered=false;for(const auto& p:drive.players) if(p.racer==racer) steered=p.touched>.4f || p.impact_time; // The gas is often still down as you crash.
     if(view.slow_wanted && view.crash_time>.05f) {
         view.slow_wanted=false;
         if(!steered && !slow_motion(memory) && !memory.load<std::uint32_t>(0x598194)) {memory.store<std::uint32_t>(0x598194,1);view.crash_slow=std::max(t.crash_slow_seconds,.05f);}
@@ -926,7 +927,8 @@ const ParadiseDrive::Shot* crash_view(Memory& memory,ParadiseDrive& drive,Paradi
         const auto wanted=unit(Vector{-view.velocity[0],fall,-view.velocity[2]});
         view.crash_way=unit(view.crash_way+(wanted-view.crash_way)*(1-std::pow(1-view.crash_blend,frames)));
     }
-    view.crash_far+=(std::lerp(t.crash_distance_slow,t.crash_distance_fast,std::min(fast/25,1.f))-view.crash_far)*(1-std::pow(.9f,frames));
+    const float back=drive.event.racer==racer && drive.event.burning>0?4.f:0.f; // Room for the blast.
+    view.crash_far+=(std::lerp(t.crash_distance_slow,t.crash_distance_fast,std::min(fast/25,1.f))+back-view.crash_far)*(1-std::pow(.9f,frames));
     shot.eye=at+view.crash_way*view.crash_far;
     Frame frame{{},{},unit(at-shot.eye)};
     frame.side=unit(cross(Vector{0,1,0},frame.ahead));frame.up=cross(frame.ahead,frame.side);
@@ -944,38 +946,65 @@ std::uint32_t pad_data(const Memory& memory,std::uint32_t body,std::uint32_t& se
     set=pad?memory.load<std::uint32_t>(pad):0;
     return pad && memory.load<std::uint32_t>(pad+8) && !memory.load<std::uint32_t>(pad+0x20)?memory.load<std::uint32_t>(pad+4):0;
 }
-// Burnout 3's aftertouch: while you hold boost in a crash, time slows down and the
-// stick pushes the wreck about. The push is Paradise's, measured from the camera.
+// The title puts a wreck that has come to rest to sleep (body +868) and from then on
+// throws away every push it is given; only a new collision wakes it. A race car is
+// even put back to sleep on every step it does less than half a metre per second
+// (5F731). So this wakes the wreck and gives it its new speed outright.
+void launch(Memory& memory,std::uint32_t body,Vector add,float spin,Vector axis) {
+    if(!finite(add)) return;
+    memory.store<std::uint32_t>(body+0x868,0);
+    const auto now=load(memory,body+0x60)+add;if(!finite(now)) return;
+    store(memory,body+0x60,now);memory.store(body+0x134,std::bit_cast<std::uint32_t>(length(now)));
+    if(spin!=0) turn_body(memory,body,axis,spin);
+}
+// Up on the stick is away from whichever camera is showing the wreck, the title's or ours.
+Vector stick_ahead(const Memory& memory,const ParadiseDrive::View& view,std::uint32_t matrix) {
+    const auto holder=memory.load<std::uint32_t>(0x443EB0),camera=holder?memory.load<std::uint32_t>(holder):0,frame=camera?memory.load<std::uint32_t>(camera+4):0;
+    if(frame) if(auto ahead=load(memory,frame+0x30);finite(ahead)) {ahead[1]=0;if(length(ahead)>.1f) return unit_flat(ahead);}
+    return unit_flat(view.crashed?view.crash_way*-1:load(memory,matrix+0x20));
+}
+// Burnout 3's aftertouch: in a crash the stick pushes the wreck about, and holding
+// boost slows time meanwhile. That boost was needed to steer at all is Burnout 3's
+// rule, dropped here. The push is Paradise's, measured from the camera.
 void aftertouch(Memory& memory,ParadiseDrive& drive,std::uint32_t racer,std::uint32_t body,float dt) {
     const auto& t=drive.tuning;const int index=human(memory,racer);if(index<0) return;
     auto& p=player(drive,index,racer);auto& view=drive.views[unsigned(index)];
     std::uint32_t set=0;const auto data=pad_data(memory,body,set);
     const float pressed=data && set<4?real(memory,data+(memory.load<std::uint32_t>(0x3516F4+set*12)?0xA8:0x84)):0;
     const auto matrix=memory.load<std::uint32_t>(body+0x10);
-    const bool on=(drive.takedowns || drive.special(memory)) && t.aftertouch>0 && pressed>.3f && real(memory,body+0x868)<1;
+    // After a Crashbreaker it comes by itself, as in Burnout 3: the blast slows time and
+    // the stick steers the burning wreck.
+    const bool flying=index==0 && drive.event.racer==racer && drive.event.flight>0;
+    if(flying) drive.event.flight-=dt;
+    const bool on=(drive.takedowns || drive.special(memory)) && t.aftertouch>0 && data && set<4 && (flying || real(memory,body+0x868)<1);
+    const bool slow=on && (flying || pressed>.3f);
     const auto second=memory.load<std::uint32_t>(0x2FE374);const bool alone=!second || human(memory,second)<0;
-    if(on && t.impact_time>0 && alone && !p.impact_time && !slow_motion(memory) && !memory.load<std::uint32_t>(0x598194)) {memory.store<std::uint32_t>(0x598194,1);p.impact_time=true;}
-    if(!on && p.impact_time) {p.impact_time=false;if(slow_motion(memory)) normal_speed(memory);else memory.store<std::uint32_t>(0x598194,0);}
+    if(flying && view.crash_slow>0 && !p.impact_time) {view.crash_slow=0;p.impact_time=true;} // Slow already: that goes on.
+    if(slow && t.impact_time>0 && alone && !p.impact_time && !slow_motion(memory) && !memory.load<std::uint32_t>(0x598194)) {memory.store<std::uint32_t>(0x598194,1);p.impact_time=true;}
+    if(!slow && p.impact_time) {p.impact_time=false;if(slow_motion(memory)) normal_speed(memory);else memory.store<std::uint32_t>(0x598194,0);}
     const auto velocity=load(memory,body+0x60),at=load(memory,matrix+0x30);const float mass=real(memory,body+0x130);
     if(!finite(velocity) || !finite(at) || !(mass>0)) return;
     if(on) {
         const float x=std::clamp(real(memory,data+0xB4),-1.f,1.f),y=std::clamp(real(memory,data+0xB8),-1.f,1.f);
-        auto forward=view.crashed?view.crash_way*-1:load(memory,matrix+0x20);forward=unit_flat(forward);
+        const auto forward=stick_ahead(memory,view,matrix);
         const auto right=cross(forward,Vector{0,1,0});
         if(std::isfinite(x) && std::isfinite(y) && std::hypot(x,y)>.15f) {
             p.touched+=dt;
-            // Newtons for the 1589 kg car, so scaled to this one.
-            const float size=mass/1589*t.aftertouch;
-            auto force=(right*(x*12000)+forward*(y*(y>=0?8000.f:20000.f)))*(1.5f*size);
+            // Newtons for the 1589 kg car, so scaled to this one. In the air it is what
+            // picks the landing place, so it pushes harder there (OURS).
+            const bool air=flying || open_way(memory,body,at+Vector{0,.2f,0},at-Vector{0,1.6f,0})>=1;
+            const float size=mass/1589*t.aftertouch*(air?std::max(t.breaker_steer_push,0.f):1);
+            auto force=(right*(x*12000)+forward*(y*(y>=0?8000.f:air?12000.f:20000.f)))*(1.5f*size);
             const float with=length(velocity)>.1f?dot(unit(force),unit(velocity)):0;
-            if(with>0) force=force*(1-with);
+            if(with>0 && !air) force=force*(1-with);
+            else if(with>0 && !flying) force=force*(1-with*std::min(length(velocity)/60,1.f)); // OURS: so that away still means something in the air.
             store(memory,body+0x80,load(memory,body+0x80)+force*dt);
             // And a tip about an arm of four metres.
             const auto lever=cross(right*(x<0?-4.f:4.f),Vector{0,1400*std::abs(x)*size*dt,0})+cross(forward*(y<0?-4.f:4.f),Vector{0,1400*std::abs(y)*size*dt,0});
             store(memory,body+0x90,load(memory,body+0x90)+lever);
         }
     }
-    if(p.touched<.1f || !drive.takedowns) return;
+    if(p.touched<.25f || !drive.takedowns) return;
     // Steered into a rival: an aftertouch takedown.
     for(std::uint32_t it=0x464220;it<0x470460;it+=0x3090) {
         const auto b=memory.load<std::uint32_t>(it+8);
@@ -1024,7 +1053,8 @@ void ParadiseDrive::watch(Memory& memory,std::uint64_t step) {
 const ParadiseDrive::Shot* ParadiseDrive::step_camera(Memory& memory,std::uint32_t wrapper,std::uint32_t racer,std::uint64_t step) {
     const int index=human(memory,racer);
     if(index<0) return nullptr;
-    if(demo(memory) || (!camera && !takedown_camera && !special(memory))) {views[unsigned(index)].shot.valid=false;return nullptr;} // Nothing of the race is left in a replay.
+    const bool still=!camera && !takedown_camera && !special(memory); // The title keeps its own cameras; a crash can still be steered.
+    if(demo(memory) || (still && !takedowns)) {views[unsigned(index)].shot.valid=false;return nullptr;} // Nothing of the race is left in a replay.
     auto& view=views[unsigned(index)];
     if(view.racer!=racer) {view={};view.racer=racer;}
     if(view.step==step) return view.shot.valid?&view.shot:nullptr;
@@ -1046,6 +1076,7 @@ const ParadiseDrive::Shot* ParadiseDrive::step_camera(Memory& memory,std::uint32
     }
     if(auto& p=players[unsigned(index)];p.impact_time) {p.impact_time=false;if(slow_motion(memory)) normal_speed(memory);}
     end_crash_slow(memory,view);view.crashed=false;
+    if(still) {view.ready=false;end_takedown(memory);return nullptr;}
 
     // Burnout 3: orbit the wreck in slow motion. One player only, since the
     // slow motion is shared.
@@ -1865,6 +1896,7 @@ void ParadiseDrive::fade_display(const Memory& memory,float seconds) {
            (hidden_for>1.5f && !takedown.victim && !announcing(memory))) hiding=false;
     }
     display=std::clamp(display+(hiding?-seconds/.15f:seconds/.25f),0.f,1.f);
+    if(!shout.text.empty() && ((shout.age+=seconds)>=shout_seconds || !breaking(memory))) shout={};
     if(!bar_text.empty()) {
         bar_wait+=seconds;
         if(!takedowns) bar_text.clear();
@@ -1902,6 +1934,8 @@ void ParadiseDrive::burn(const Memory& memory,float seconds) {
         const auto body=racer?memory.load<std::uint32_t>(racer+8):0;const auto matrix=body?memory.load<std::uint32_t>(body+0x10):0;
         if(!shown || !matrix || memory.load<std::uint32_t>(racer+0xCD0)) {fire.lit=false;fire.fade=fire.strength=0;continue;}
         const bool lit=memory.load<std::uint32_t>(racer+0x614)!=0;
+        // Paradise changes its flame as the last of the boost goes. The two marks here, 14 and 4 percent, are OURS.
+        const float bar=real(memory,racer+0x608);fire.low=std::isfinite(bar)?1-std::clamp((bar-4)/10,0.f,1.f):0;
         if(lit && !fire.lit) fire.age=0;
         // Lifting off at speed sets off two pops.
         const float gas=real(memory,body+0xDBC);
@@ -1937,42 +1971,34 @@ void ParadiseDrive::burn(const Memory& memory,float seconds) {
         if(!fire.count) {fire.pipes[0]=guess;fire.pipes[1]=guess;fire.pipes[0][0]*=-1;fire.count=2;}
     }
 }
-std::vector<std::array<float,8>> ParadiseDrive::fire_triangles(const Lens& lens) const {
-    std::vector<std::array<float,8>> out;const auto& t=tuning;
-    if(!(lens.far_plane>lens.near_plane) || !(lens.near_plane>0) || !(lens.wide>0) || !(lens.tall>0)) return out;
-    // White-blue at the pipe, then the boost's colour, then its embers.
-    constexpr Vector core{.8f,.88f,1};
-    constexpr std::array<Vector,3> body{{{1,.55f,.1f},{1,.2f,.06f},{.3f,1,.2f}}},ember{{{.95f,.17f,.02f},{.6f,.04f,.02f},{.05f,.5f,.1f}}};
-    const auto colour=std::min(std::size_t(std::clamp(t.flame_colour,0.f,2.f)+.5f),std::size_t(2));
-    const float scale=lens.far_plane/(lens.far_plane-lens.near_plane);
-    const auto corner=[&](Vector at,Vector tint,float alpha) {
-        const auto d=at-lens.eye;const float z=dot(d,lens.ahead);
-        out.push_back({dot(d,lens.right)/lens.wide,dot(d,lens.up)/lens.tall,(z-lens.near_plane)*scale,z,tint[0],tint[1],tint[2],alpha});
-    };
-    constexpr unsigned puffs=26,edges=10;
-    for(const auto& fire:fires) {
-        if(!fire.racer || fire.fade<=0 || fire.strength<=0) continue;
-        const auto to=fire.place-lens.eye;if(dot(to,to)>150*150) continue;
-        for(unsigned n=0;n<fire.count;++n) for(unsigned i=0;i<puffs;++i) {
-            const auto& pipe=fire.pipes[n];const float hand=float(n)*2-1;
-            // Each puff leaves the pipe, narrows to a tip and burns out, over and over.
-            const float seed=float(i)*1.37f+hand*5+3,phase=std::fmod(fire.clock*4.5f+float(i)/puffs,1.f);
-            const float left=1-phase,flicker=.8f+.2f*noise(fire.clock*31+seed*9);
-            // After boost ends the pipe goes out first and the rest follows it.
-            const float dying=fire.lit?1:std::clamp((phase-(1-fire.fade)*.8f)*4,0.f,1.f)*std::sqrt(fire.fade);
-            const float alpha=.6f*std::sqrt(left)*(.35f+.65f*left)*flicker*dying*std::min(fire.strength,1.f);if(alpha<.004f) continue;
-            const float reach=t.flame_length*fire.strength*phase*(.45f+.55f*phase),wide=t.flame_width*(phase<.12f?.6f+phase*4.5f:1.14f-.82f*(phase-.12f)/.88f)*flicker;
-            const float wander=.05f*phase*t.flame_length;
-            const auto at=fire.place+fire.side*(pipe[0]+noise(fire.clock*7+seed*3)*wander)+fire.up*(pipe[1]+(noise(fire.clock*6+seed*5)*.8f+.35f)*wander)+fire.ahead*(pipe[2]-reach);
-            if(dot(at-lens.eye,lens.ahead)<lens.near_plane+.3f) continue;
-            const auto tint=phase<.2f?core+(body[colour]-core)*(phase/.2f):body[colour]+(ember[colour]-body[colour])*((phase-.2f)/.8f);
-            for(unsigned e=0;e<edges;++e) {
-                const auto rim=[&](unsigned n) {const float a=float(n)*2*pi/edges;return at+(lens.right*std::cos(a)+lens.up*std::sin(a))*wide;};
-                corner(at,tint,alpha);corner(rim(e),tint,0);corner(rim(e+1),tint,0);
-            }
+std::vector<flame::Card> ParadiseDrive::fire_cards(const std::array<float,3>& eye) const {
+    std::vector<flame::Card> out;
+    for(unsigned i=0;i<fires.size();++i) {
+        const auto& fire=fires[i];if(!fire.racer || fire.fade<=0 || fire.strength<=0) continue;
+        for(unsigned n=0;n<fire.count;++n) {
+            flame::Pipe pipe;const auto& at=fire.pipes[n];
+            pipe.place=fire.place+fire.side*at[0]+fire.up*at[1]+fire.ahead*at[2];pipe.back=fire.ahead*-1;pipe.up=fire.up;pipe.eye=eye;
+            pipe.color=flame_tint;pipe.clock=fire.clock;pipe.age=fire.age;pipe.fade=fire.fade;pipe.strength=fire.strength;pipe.low=fire.low;
+            pipe.length=tuning.flame_length;pipe.width=tuning.flame_width;pipe.lit=fire.lit;pipe.seed=i*4+n+1;flame::burn(out,pipe);
         }
     }
-    burst_triangles(lens,out);return out;
+    for(const auto& burst:bursts) flame::blast(out,burst.place,eye,burst.size,burst.age,burst.trail);
+    std::erase_if(out,[](const flame::Card& card) {float all=card.alpha;for(const auto& c:card.corner) all+=c[0]+c[1]+c[2];return !std::isfinite(all);});
+    return out;
+}
+std::vector<std::array<float,10>> ParadiseDrive::card_triangles(const Lens& lens,const std::vector<flame::Card>& cards) {
+    std::vector<std::array<float,10>> out;
+    if(!(lens.far_plane>lens.near_plane) || !(lens.near_plane>0) || !(lens.wide>0) || !(lens.tall>0)) return out;
+    const float scale=lens.far_plane/(lens.far_plane-lens.near_plane);
+    for(const auto& card:cards) {
+        std::array<std::array<float,10>,4> corner;bool near=false;
+        for(unsigned i=0;i<4;++i) {
+            const auto d=card.corner[i]-lens.eye;const float z=dot(d,lens.ahead);near|=z<lens.near_plane+.05f;
+            corner[i]={dot(d,lens.right)/lens.wide,dot(d,lens.up)/lens.tall,(z-lens.near_plane)*scale,z,card.tint[0],card.tint[1],card.tint[2],card.alpha,card.uv[i][0],card.uv[i][1]};
+        }
+        if(!near) for(const unsigned i:{0U,1U,2U,0U,2U,3U}) out.push_back(corner[i]);
+    }
+    return out;
 }
 #include "paradise_modes.inc"
 #include "paradise_replay.inc"

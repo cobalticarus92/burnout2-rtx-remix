@@ -55,7 +55,7 @@ struct Gpu::Impl {
     FixedTransform prepared_fixed{};VertexLayout prepared_attributes{};
     VertexConstants constants{};
     ProgramVertex current{};
-    std::uint32_t program_load=0,constant_load=0,primitive=0,target=0,overlay_target=0;
+    std::uint32_t program_load=0,constant_load=0,primitive=0,target=0,overlay_target=0,flame_sheet=0;
     std::vector<std::uint32_t> indices,inline_words;
     struct Draw {
         RenderState state;VertexConstants constants;ProgramView view;ProgramVertex current;
@@ -805,8 +805,17 @@ void Gpu::begin_overlay() {
     if(g.overlay_target) throw std::runtime_error("Scene overlays already begun");
     g.flush();g.select_target();g.renderer.begin_overlay();g.overlay_target=g.target;++g.gpu_work;
 }
-void Gpu::scene_triangles(const RenderState& state,std::span<const Vertex> vertices) {
+void Gpu::scene_triangles(RenderState state,std::span<const Vertex> vertices,bool flames) {
     auto& g=*impl_;if(vertices.empty() || g.overlay_target) return;
+    if(flames) {
+        if(!g.flame_sheet) {
+            const auto& alpha=flame::ready_picture();std::vector<std::byte> pixels(alpha.size()*4,std::byte{255});for(std::size_t i=0;i<alpha.size();++i) pixels[i*4+3]=std::byte{alpha[i]};
+            g.flame_sheet=g.renderer.upload({flame::sheet,flame::sheet,TextureFormat::argb8_linear,pixels});
+        }
+        // Colour times texture, for alpha as well.
+        state.textures[0]=g.flame_sheet;state.texture_modes[0]=1;state.combiner_control=1;state.color_inputs[0]=0x08040000;state.alpha_inputs[0]=0x18140000;
+        state.color_outputs[0]=state.alpha_outputs[0]=0xC0;state.final_inputs={12,0x1C80};
+    }
     g.flush();g.select_target();g.renderer.prepare(state);g.renderer.begin(0,1,false);
     try {g.renderer.draw(state,vertices);} catch(...) {g.renderer.end();throw;}
     g.renderer.end();++g.gpu_work;

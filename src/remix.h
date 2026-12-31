@@ -1,4 +1,5 @@
 #pragma once
+#include "flame_art.h"
 #include "lights.h"
 #include "render.h"
 #include <memory>
@@ -100,6 +101,7 @@ public:
     void options(const RemixOptions&);
     void race(const RemixRace&);
     void lights(std::vector<SceneLight>); // Everything that gives light in the coming frame.
+    void fire(std::vector<flame::Card>); // Flames of this mod in the coming frame, which the game does not draw itself.
     void hide();
     bool ready() const; // False while the runtime still compiles shaders.
     std::string status() const;

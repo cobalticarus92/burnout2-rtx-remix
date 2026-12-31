@@ -17,7 +17,7 @@ public:
     void submit(std::uint32_t begin,std::uint32_t end,bool flush=true);
     void begin_overlay();
     void restore_feedback();
-    void scene_triangles(const RenderState&,std::span<const Vertex>); // Into the finished scene, before the HUD.
+    void scene_triangles(RenderState,std::span<const Vertex>,bool flames=false); // Into the finished scene, before the HUD, with the sheet in flame_art.h or plain.
     void clean_hud(bool);
     void coverage(std::uint64_t); // Applies to subsequently submitted packets.
     bool busy();

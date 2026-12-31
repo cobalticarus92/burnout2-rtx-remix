@@ -59,8 +59,10 @@ These work with path tracing on or off. The driving style and the options under
 | **Takedowns** | Slam rivals into walls and traffic, in the style of Burnout 3. Each takedown makes your boost bar longer, up to x4. |
 | **Traffic checking** | Boost above 75 mph with a bar of x2 or longer to knock cars and vans going your way aside, and into rivals. |
 | **Cameras** | Paradise-style chase, bumper, crash and look-back views with adjustable shake, and a takedown camera. |
-| **Road Rage** | In the main menu: three minutes to take down as many rivals as you can. |
-| **Crashbreaker** | In the main menu: blow up your wreck to set off the junction. |
+| **Road Rage** | In the main menu: three minutes to take down as many rivals as you can. Rivals stay close to you at any speed. |
+| **Crashbreaker** | In the main menu: hit traffic to fill your boost, then blow up your wreck with it (Left Shift or Q, or B or Y on a controller) and steer it while it flies. More boost makes a bigger blast. |
+| **Steering a wreck** | After a crash, W, A, S and D or the left stick push your wreck about, into rivals or to a better landing. Hold boost to slow time. Needs Takedowns, Road Rage or Crashbreaker. |
+| **Boost flames** | A small pulse at each exhaust pipe, in a colour of your choice. |
 
 ### RTX Remix settings
 
@@ -85,7 +87,9 @@ runtime offers. The looks of the tracks are plain text files in `remix\weather`.
 - The same options as in the original recompilation still apply, but its
   antialiasing and ambient occlusion have no effect on the path traced picture.
 - Not every track and mode has been checked.
-- Boost flames do not show with path tracing on.
+- Medals won in Crashbreaker are shown but not saved.
+- Boost flames show in one-player games only, and glow only faintly at dusk and night
+  with path tracing on.
 - Replays of a race with takedowns do not show the same traffic as the race.
 - **Esc → Cars** also lists remastered car models. Their files are not included, so
   the original cars are drawn whatever is chosen there.

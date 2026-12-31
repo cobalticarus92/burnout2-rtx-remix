@@ -9,6 +9,7 @@
 #include "audio.h"
 #include "spatial.h"
 #include "effects.h"
+#include "remix.h"
 #include "render.h"
 #include "frame_processing.h"
 #include "presentation.h"
@@ -2405,6 +2406,8 @@ struct Xbox::State {
             // they are hidden, retain the original full-frame history: reward
             // messages deliberately leave a trail as they slide into view.
             if(title_hud_gauges(memory)) {submit_graphics(false);boost_flames(cpu);gpu->begin_overlay();}
+            // They are hidden in a crash and over a takedown, just when something burns.
+            else if(host.drive && !host.drive->bursts.empty()) {submit_graphics(false);boost_flames(cpu);}
             break;
         case 0x215CE0:
             if(gpu) {submit_graphics(false);gpu->restore_feedback();}break;
@@ -2524,9 +2527,11 @@ struct Xbox::State {
         finish(cpu,4,0);
     }
     // Boost flames go into the finished scene, behind whatever is nearer. The race
-    // camera still holds the pose and lens that drew it. Path tracing has no use for them.
+    // camera still holds the pose and lens that drew it. With path tracing only the
+    // explosions are drawn, laid over the picture like rain.
     void boost_flames(Cpu& cpu) {
-        if(!host.drive || (!host.drive->flames && host.drive->bursts.empty()) || graphics->scene_capture()) return;
+        auto* scene=graphics->scene_capture();const bool traced=scene!=nullptr;
+        if(!host.drive || (!host.drive->flames && host.drive->bursts.empty())) return;
         HostFloatingScope floating(cpu.floating);
         const auto holder=memory.load<std::uint32_t>(0x443EB0),camera=holder?memory.load<std::uint32_t>(holder):0;
         const auto frame=camera?memory.load<std::uint32_t>(camera+4):0;
@@ -2537,15 +2542,25 @@ struct Xbox::State {
         const auto &a=lens.ahead,&u=lens.up;lens.right={a[1]*u[2]-a[2]*u[1],a[2]*u[0]-a[0]*u[2],a[0]*u[1]-a[1]*u[0]};
         const auto size=vector(camera+0x68),depth=vector(camera+0x80);
         lens.wide=size[0];lens.tall=size[1];lens.near_plane=depth[0];lens.far_plane=depth[1];
+        const auto cards=host.drive->fire_cards(lens.eye);
+        if(scene) scene->fire(cards); // Part of the traced scene, hidden behind cars and mirrored in them.
         std::vector<Vertex> vertices;
-        for(const auto& corner:host.drive->fire_triangles(lens)) {
+        for(const auto& corner:host.drive->blast_triangles(lens)) {
             Vertex vertex;for(unsigned i=0;i<4;++i) {vertex.position[i]=corner[i];vertex.color[i]=corner[4+i];}
             for(const auto value:corner) if(!std::isfinite(value)) return;
             vertices.push_back(vertex);
         }
         RenderState state;state.primitive=5;state.final_inputs={0x00000004,0x00001400};
         state.depth_test=true;state.depth_function=0x0203;state.blend=true;state.blend_source=0x0302;state.blend_destination=1;
-        state.color_mask=0x00010101;
+        state.color_mask=0x00010101;state.over_scene=traced;
+        if(!scene) {
+            std::vector<Vertex> fire;
+            for(const auto& corner:ParadiseDrive::card_triangles(lens,cards)) {
+                Vertex vertex;for(unsigned i=0;i<4;++i) {vertex.position[i]=corner[i];vertex.color[i]=corner[4+i];}
+                vertex.uv[0]={corner[8],corner[9],0,1};fire.push_back(vertex);
+            }
+            auto covering=state;covering.blend_destination=0x303;gpu->scene_triangles(covering,fire,true); // Over what is behind, as in Remix.
+        }
         gpu->scene_triangles(state,vertices);
     }
     void submit_graphics(bool flush=true) {

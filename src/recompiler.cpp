@@ -577,6 +577,12 @@ public:
             const auto racer=read_reg(rails?ZYDIS_REGISTER_EBX:ZYDIS_REGISTER_ESI);
             body << "    if(cpu.drive) b2::title_rival_pace(cpu,memory," << racer << "," << (rails?"true":"false") << ");\n";
         }
+        if(instruction.address==0x73987) {
+            // EAX: whether this computer car is near enough to a player to drive with physics.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="398650300000") throw std::runtime_error("Computer car distance signature changed");
+            const auto racer=read_reg(ZYDIS_REGISTER_ESI);used.insert(0);dirty.insert(0);
+            body << "    if(cpu.drive && b2::title_rival_slides(cpu,memory," << racer << ")) eax=0U;\n";
+        }
         if(instruction.address==0x61A77) {
             // The test for a wall crash; 61AB3 is where it goes when there is none.
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="D944245C") throw std::runtime_error("Wall crash signature changed");
