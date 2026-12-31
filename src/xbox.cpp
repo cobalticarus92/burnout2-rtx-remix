@@ -12,6 +12,7 @@
 #include "render.h"
 #include "frame_processing.h"
 #include "presentation.h"
+#include "paradise_drive.h"
 #include "diagnostics.h"
 #include "crypto.h"
 #include "host.h"
@@ -606,7 +607,7 @@ struct Xbox::State {
         cpu.game_timing=host.renderer?&game_timing:nullptr;
         cpu.presentation=host.renderer?&presentation:nullptr;
         cpu.achievements=host.achievements;
-        cpu.scene_lights=host.scene_lights;
+        cpu.scene_lights=host.scene_lights;cpu.drive=host.drive;
         cpu.script_events=script_runtime?&script_runtime->events():nullptr;
         if(!host.imported_tracks.empty()) cpu.world_materials=&imported.materials;
         if(!world_storage.empty()) cpu.world_view=&world_view;
@@ -1762,6 +1763,10 @@ struct Xbox::State {
         if(host.music_loop_changed) host.music_loop_changed(enabled);
     }
     bool music_control(Cpu& cpu,std::uint32_t site) {
+        if(site==0x4383C) { // Our own rows in the main menu need somewhere to keep their names.
+            if(host.drive && !host.drive->storage) host.drive->storage=allocate(page,page,true,PAGE_READWRITE);
+            return false;
+        }
         if(site==0x21066E) {
             // The original stream's EOF path calls Next at 2142D8. Keep its
             // current queue entry on repeat; initial selection and manual Next
@@ -2399,7 +2404,7 @@ struct Xbox::State {
             // Shield translucent driving gauges from repeated feedback. Once
             // they are hidden, retain the original full-frame history: reward
             // messages deliberately leave a trail as they slide into view.
-            if(title_hud_gauges(memory)) {submit_graphics(false);gpu->begin_overlay();}
+            if(title_hud_gauges(memory)) {submit_graphics(false);boost_flames(cpu);gpu->begin_overlay();}
             break;
         case 0x215CE0:
             if(gpu) {submit_graphics(false);gpu->restore_feedback();}break;
@@ -2485,7 +2490,7 @@ struct Xbox::State {
                     auto width=value(0x68),height=value(0x6C);
                     // Drawing restores simulation camera fields before some
                     // flips. AO must use the lens that produced this image.
-                    if(host.camera_fov!=100) if(const auto lens=presentation.camera_lens(camera)) {
+                    if(host.camera_fov!=100 || (host.drive && (host.drive->camera || host.drive->takedown_camera))) if(const auto lens=presentation.camera_lens(camera)) {
                         width=(*lens)[0];height=(*lens)[1];motion.near_plane=(*lens)[2];
                     }
                     graphics->camera(camera,motion.near_plane,motion.far_plane,2*std::atan(height),&motion,width/height);
@@ -2517,6 +2522,31 @@ struct Xbox::State {
         video_started=std::chrono::steady_clock::now();
         if(live) for(auto& thread:threads) thread->cpu.diagnostic=nullptr;
         finish(cpu,4,0);
+    }
+    // Boost flames go into the finished scene, behind whatever is nearer. The race
+    // camera still holds the pose and lens that drew it. Path tracing has no use for them.
+    void boost_flames(Cpu& cpu) {
+        if(!host.drive || (!host.drive->flames && host.drive->bursts.empty()) || graphics->scene_capture()) return;
+        HostFloatingScope floating(cpu.floating);
+        const auto holder=memory.load<std::uint32_t>(0x443EB0),camera=holder?memory.load<std::uint32_t>(holder):0;
+        const auto frame=camera?memory.load<std::uint32_t>(camera+4):0;
+        if(!frame || memory.load<std::uint32_t>(camera+0x14)!=1) return;
+        const auto vector=[&](std::uint32_t at) {std::array<float,3> v;for(unsigned i=0;i<3;++i) v[i]=std::bit_cast<float>(memory.load<std::uint32_t>(at+i*4));return v;};
+        ParadiseDrive::Lens lens;lens.up=vector(frame+0x20);lens.ahead=vector(frame+0x30);lens.eye=vector(frame+0x40);
+        // The world is right-handed, so the right of the picture is ahead x up.
+        const auto &a=lens.ahead,&u=lens.up;lens.right={a[1]*u[2]-a[2]*u[1],a[2]*u[0]-a[0]*u[2],a[0]*u[1]-a[1]*u[0]};
+        const auto size=vector(camera+0x68),depth=vector(camera+0x80);
+        lens.wide=size[0];lens.tall=size[1];lens.near_plane=depth[0];lens.far_plane=depth[1];
+        std::vector<Vertex> vertices;
+        for(const auto& corner:host.drive->fire_triangles(lens)) {
+            Vertex vertex;for(unsigned i=0;i<4;++i) {vertex.position[i]=corner[i];vertex.color[i]=corner[4+i];}
+            for(const auto value:corner) if(!std::isfinite(value)) return;
+            vertices.push_back(vertex);
+        }
+        RenderState state;state.primitive=5;state.final_inputs={0x00000004,0x00001400};
+        state.depth_test=true;state.depth_function=0x0203;state.blend=true;state.blend_source=0x0302;state.blend_destination=1;
+        state.color_mask=0x00010101;
+        gpu->scene_triangles(state,vertices);
     }
     void submit_graphics(bool flush=true) {
         constexpr std::uint32_t context=0x002256C0;
@@ -3751,7 +3781,7 @@ struct Xbox::State {
         result.cpu.kernel=nullptr; result.cpu.diagnostic=nullptr; result.cpu.clock=nullptr; result.cpu.preempt=nullptr; result.cpu.profile=nullptr;result.cpu.world_view=nullptr;result.cpu.hud_layout=nullptr;
         result.cpu.achievements=nullptr;
         result.cpu.script_events=nullptr;
-        result.cpu.scene_lights=nullptr;
+        result.cpu.scene_lights=nullptr;result.cpu.drive=nullptr;
         diagnostic_guest(nullptr);
         return result;
     }

@@ -805,6 +805,12 @@ void Gpu::begin_overlay() {
     if(g.overlay_target) throw std::runtime_error("Scene overlays already begun");
     g.flush();g.select_target();g.renderer.begin_overlay();g.overlay_target=g.target;++g.gpu_work;
 }
+void Gpu::scene_triangles(const RenderState& state,std::span<const Vertex> vertices) {
+    auto& g=*impl_;if(vertices.empty() || g.overlay_target) return;
+    g.flush();g.select_target();g.renderer.prepare(state);g.renderer.begin(0,1,false);
+    try {g.renderer.draw(state,vertices);} catch(...) {g.renderer.end();throw;}
+    g.renderer.end();++g.gpu_work;
+}
 void Gpu::restore_feedback() {auto& g=*impl_;g.flush();g.renderer.restore_feedback();}
 void Gpu::clean_hud(bool enabled) {
     auto& g=*impl_;g.flush();g.renderer.clean_hud(enabled);

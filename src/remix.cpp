@@ -1,4 +1,5 @@
 #include "remix.h"
+#include "remix_cars.h"
 #include <chrono>
 #ifndef _WIN32
 namespace b2 {
@@ -184,7 +185,7 @@ struct Course {const char* id;Hour dry,weather;};
 constexpr std::array courses{
     Course{"ctys",Hour::day,Hour::golden},Course{"ctyl",Hour::golden,Hour::day},
     Course{"apts",Hour::day,Hour::day},Course{"aptl",Hour::night,Hour::night},
-    Course{"dsts",Hour::sunset,Hour::dusk},Course{"dstl",Hour::day,Hour::day},
+    Course{"dsts",Hour::dusk,Hour::dusk},Course{"dstl",Hour::day,Hour::day},
     Course{"fwys",Hour::sunset,Hour::night},Course{"fwyl",Hour::day,Hour::day},
     Course{"csts",Hour::night,Hour::night},Course{"cstl",Hour::day,Hour::day},
     Course{"mnts",Hour::day,Hour::day},Course{"mntl",Hour::day,Hour::day},
@@ -194,6 +195,7 @@ enum class Surface : std::uint8_t {world,glossy,wet,dull,foliage,road,water,refl
 enum class Alpha : std::uint8_t {opaque,cutout,blend,additive};
 struct Texture {
     std::uint64_t hash=0;std::uint32_t width=0,height=0;
+    std::uint64_t key=0;   // FNV-1a of the first level's bytes: names the texture's folder in a replacement set.
     bool alpha=false;      // Any texel below fully opaque.
     float soft=0;          // Share of texels with intermediate alpha.
     float transparent=0;   // Share of texels that are almost invisible.
@@ -201,11 +203,13 @@ struct Texture {
     std::uint64_t coat=0,flakes=0,alloy=0,rough=0; // Maps of a car's finish: lacquer and metal of its paint, metal and roughness of its wheels.
     bool paint_known=false;std::array<float,3> paint_color{.5f,.5f,.5f}; // Linear colour of its flat areas, the bright ones above all.
     std::vector<std::uint8_t> alphas; // First level, row by row: the gloss of surfaces with a sun highlight.
+    std::vector<std::uint8_t> light;  // First level, row by row: brightness, which shows a road's cracks and stains.
     std::uint64_t last_used=0;
 };
 struct Material {
     std::uint64_t hash=0,texture=0,last_used=0,gloss=0,light=0;
     Surface surface=Surface::world;std::uint32_t address=0;std::array<std::uint64_t,3> finish{};float paleness=0;std::uint32_t track=0xFFFFFFFF;
+    bool hex=false; // A replacement tagged for hex tiling.
 };
 // A car's texture with the places of its lamps, found from where the game puts
 // their light. The shape stays in memory until those places are marked.
@@ -236,6 +240,7 @@ struct Mesh {
     bool lies=false;unsigned tests=0;std::uint64_t next_test=0;
     std::shared_ptr<const std::vector<Fixture>> fixtures;
     bool lasting=false;std::uint32_t track=0xFFFFFFFF; // Scenery and whole cars come back on the next lap.
+    std::uint64_t key=0; // Scenery: the asset key mods name it by (mesh_<key>), from its geometry and texture alone.
 };
 struct Slot {std::uint64_t content=0;unsigned changes=0;bool dynamic=false;Mesh* mesh=nullptr;std::uint64_t last_used=0;std::size_t vertices=0,indices=0;};
 struct Blend {
@@ -250,9 +255,12 @@ struct Instance {
     Matrix world;
     Vector sun{};
     bool clip=false,has_world=false,has_sun=false,two_sided=false,depth_write=true,depth_test=true,opaque=true,sky=false,layer=false;
+    bool still=false; // At rest since the last frame: a placement worth exporting.
     Kind kind=Kind::unknown;
     Blend blend;
     std::uint32_t categories=0,order=0,port=0;
+    int part=-1;bool replaced=false; // Part of a car with a remastered body, and whether that one is drawn instead.
+    std::shared_ptr<const std::vector<std::array<float,3>>> shape;std::uint64_t shape_id=0,sheet=0; // Its points with the damage done to them, and its texture.
 };
 struct Points {
     std::vector<Float4> positions,colors;float pixels=1;
@@ -264,6 +272,8 @@ struct Sprites {
     std::uint64_t material=0,slot=0;Blend blend;unsigned port=0;bool glow=false;
 };
 struct Retained {Instance instance;std::uint64_t last_seen=0;};
+// Scenery a mod replaces, registered with the runtime once instead of drawn anew every frame.
+struct Fixed {std::uint64_t handle=0,look=0,last_seen=0;Mesh* mesh=nullptr;remixapi_Transform place{};};
 
 std::uint32_t vulkan_factor(std::uint32_t value) {
     if(value<=1) return value;
@@ -454,6 +464,15 @@ struct Remix::Impl {
         texture_serials[source.serial]=hash;
         if(const auto found=textures.find(hash);found!=textures.end()) {found->second.last_used=frame;return &found->second;}
         Texture result{hash,data.width,data.height};result.last_used=frame;
+        {
+            const auto across=std::size_t((data.width+3)/4)*((data.height+3)/4);
+            const bool linear=data.format==TextureFormat::argb8_linear || data.format==TextureFormat::xrgb8_linear;
+            const auto first=data.format==TextureFormat::dxt1?across*8:data.format==TextureFormat::dxt3 || data.format==TextureFormat::dxt5?across*16:
+                linear?std::size_t(data.pitch)*data.height:std::size_t(data.width)*data.height*(data.format==TextureFormat::rgb565?2:4);
+            std::uint64_t key=0xCBF29CE484222325ULL;
+            for(const auto byte:data.bytes.first(std::min(first,data.bytes.size()))) key=(key^std::to_integer<unsigned>(byte))*0x100000001B3ULL;
+            result.key=key;
+        }
         std::uint32_t format=0;Bytes pixels;
         std::uint64_t total=0,soft=0,clear=0;
         std::uint64_t sum=0;std::vector<std::uint8_t> sequence;sequence.reserve(std::size_t(data.width+3)*(data.height+3));
@@ -529,6 +548,11 @@ struct Remix::Impl {
                 if(from<sequence.size()) result.alphas[y*data.width+x]=sequence[from];
             }
         }
+        // Kept for the roughness of roads and other glossy ground: small textures only, as all of these are.
+        if(data.width>=16 && data.height>=16 && texels<=std::size_t(512)*512) {
+            const auto colors=read_colors(data);result.light.resize(texels);
+            for(std::size_t i=0;i<texels;++i) result.light[i]=std::uint8_t((77U*colors[i*3]+150U*colors[i*3+1]+29U*colors[i*3+2])>>8);
+        }
         remixapi_TextureInfoHostImportEXT import{};
         import.sType=REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT;import.vkFormat=format;
         remixapi_TextureInfo info{};
@@ -541,28 +565,96 @@ struct Remix::Impl {
         return &(textures[hash]=result);
     }
 
+    // How much brighter each texel is than the texture around it, in steps of its spread there.
+    // Road textures repeat, so the neighbourhood wraps around the edges.
+    static std::vector<float> texture_relief(const std::vector<std::uint8_t>& light,std::uint32_t width,std::uint32_t height) {
+        const auto texels=std::size_t(width)*height;
+        const auto radius=int(std::clamp(std::min(width,height)/16,2U,8U));
+        // Two passes of a box filter, along rows and then along columns, of brightness and its square.
+        const auto blur=[&](const std::vector<double>& from) {
+            std::vector<double> across(texels),result(texels);
+            const auto side=double(2*radius+1);
+            for(std::uint32_t y=0;y<height;++y) {
+                double sum=0;
+                for(int d=-radius;d<=radius;++d) sum+=from[std::size_t(y)*width+(unsigned(int(width)*4+d)%width)];
+                for(std::uint32_t x=0;x<width;++x) {
+                    across[std::size_t(y)*width+x]=sum/side;
+                    sum+=from[std::size_t(y)*width+(x+radius+1)%width]-from[std::size_t(y)*width+(unsigned(int(x)-radius+int(width)*4)%width)];
+                }
+            }
+            for(std::uint32_t x=0;x<width;++x) {
+                double sum=0;
+                for(int d=-radius;d<=radius;++d) sum+=across[std::size_t(unsigned(int(height)*4+d)%height)*width+x];
+                for(std::uint32_t y=0;y<height;++y) {
+                    result[std::size_t(y)*width+x]=sum/side;
+                    sum+=across[std::size_t((y+radius+1)%height)*width+x]-across[std::size_t(unsigned(int(y)-radius+int(height)*4)%height)*width+x];
+                }
+            }
+            return result;
+        };
+        std::vector<double> value(texels),square(texels);double total=0,total_square=0;
+        for(std::size_t i=0;i<texels;++i) {value[i]=light[i];square[i]=double(light[i])*light[i];total+=value[i];total_square+=square[i];}
+        const auto average=blur(value),average_square=blur(square);
+        const auto overall=std::sqrt(std::max(0.,total_square/double(texels)-(total/double(texels))*(total/double(texels))));
+        std::vector<float> relief(texels);
+        for(std::size_t i=0;i<texels;++i) {
+            // A plain patch must not turn its faint grain into cracks.
+            const auto spread=std::max({std::sqrt(std::max(0.,average_square[i]-average[i]*average[i])),.5*overall,6.});
+            relief[i]=float(std::clamp((value[i]-average[i])/spread,-3.,3.));
+        }
+        return relief;
+    }
     // The original multiplies the sun's highlight by the texture's alpha. The
     // same map drives the reflection here: red is its level, green the smoothness.
     // On a wet road it is the other way round: the texture lets the reflection through where it is thin.
-    std::uint64_t gloss(const Texture& source,bool wet=false,bool damp=false) {
-        if(source.alphas.empty()) return 0;
-        const auto hash=handle_hash(mix(damp?0xDA39:wet?0x3E7:0x61055,source.hash));
+    // A road of its own kind has no such map: it reflects alike everywhere, unless Road detail is on.
+    // Road detail also reads the texture's picture. Cracks, tar seams and stains are darker than the
+    // asphalt around them: there the surface turns rough and dull. Worn lanes get a little smoother.
+    std::uint64_t gloss(const Texture& source,bool wet=false,bool damp=false,bool road=false) {
+        const auto detail=wet || damp?0:std::clamp(options.road_detail,0,100);
+        const auto texels=std::size_t(source.width)*source.height;
+        const bool mapped=source.alphas.size()==texels && texels>0;
+        const bool relief=detail>0 && source.light.size()==texels && texels>0;
+        if(!mapped && !(road && relief)) return 0;
+        const auto hash=handle_hash(mix(mix(damp?0xDA39:wet?0x3E7:road && !mapped?0x60AD:0x61055,source.hash),unsigned(detail)));
         if(const auto found=textures.find(hash);found!=textures.end()) {found->second.last_used=frame;return hash;}
         Texture result{hash,source.width,source.height};result.last_used=frame;
-        auto width=source.width,height=source.height;std::vector<std::uint8_t> level=source.alphas;if(wet) {const int low=*std::ranges::min_element(level);for(auto& v:level) v=std::uint8_t((255-v)*255/std::max(255-low,60));}std::vector<std::byte> pixels;pixels.reserve(std::size_t(width)*height*6);std::uint32_t levels=0;
+        auto width=source.width,height=source.height;
+        std::vector<std::uint8_t> level=mapped?source.alphas:std::vector<std::uint8_t>(texels,255);
+        if(wet) {const int low=*std::ranges::min_element(level);for(auto& v:level) v=std::uint8_t((255-v)*255/std::max(255-low,60));}
+        const auto strength=detail/100.;
+        const auto bumps=relief?texture_relief(source.light,width,height):std::vector<float>(texels,0.f);
+        // The game's maps are nearly flat on many roads: spread them around their average.
+        double mean=0;for(const auto v:level) mean+=v;mean/=255.*double(texels);
+        // Level 0: red is the reflection's level, green the smoothness.
+        std::vector<std::uint8_t> red(texels),green(texels);
+        for(std::size_t i=0;i<texels;++i) {
+            auto value=level[i]/255.;
+            if(strength>0 && mapped) value=std::clamp(mean+(value-mean)*(1+strength),0.,1.);
+            auto smooth=damp?.5+.35*value:wet?.25+.6*value:mapped?.14+.36*value:.45;
+            if(strength>0) {
+                const auto dark=std::clamp(-bumps[i]/2.,0.,1.),bright=std::clamp(bumps[i]/2.,0.,1.);
+                smooth=smooth*(1-.7*strength*dark)+.1*strength*bright;
+                value*=1-.6*strength*dark;
+            }
+            red[i]=std::uint8_t(std::lround(255*std::clamp(value,0.,1.)));
+            green[i]=std::uint8_t(std::lround(255*std::clamp(smooth,.02,.95)));
+        }
+        std::vector<std::byte> pixels;pixels.reserve(texels*6);std::uint32_t levels=0;
         for(;;) {
             ++levels;
-            for(const auto value:level) {
-                const auto smooth=std::lround(255*(damp?.5+.35*(value/255.):wet?.25+.6*(value/255.):.14+.36*(value/255.)));
-                for(const auto channel:{unsigned(value),unsigned(smooth),0U,255U}) pixels.push_back(std::byte(channel));
-            }
+            for(std::size_t i=0;i<red.size();++i) for(const auto channel:{unsigned(red[i]),unsigned(green[i]),0U,255U}) pixels.push_back(std::byte(channel));
             if(width==1 && height==1) break;
-            const auto w=std::max(1U,width/2),h=std::max(1U,height/2);std::vector<std::uint8_t> next(std::size_t(w)*h);
-            for(std::uint32_t y=0;y<h;++y) for(std::uint32_t x=0;x<w;++x) {
-                const auto x0=std::min(x*2,width-1),x1=std::min(x*2+1,width-1),y0=std::min(y*2,height-1),y1=std::min(y*2+1,height-1);
-                next[std::size_t(y)*w+x]=std::uint8_t((level[std::size_t(y0)*width+x0]+level[std::size_t(y0)*width+x1]+level[std::size_t(y1)*width+x0]+level[std::size_t(y1)*width+x1]+2)/4);
-            }
-            level=std::move(next);width=w;height=h;
+            const auto w=std::max(1U,width/2),h=std::max(1U,height/2);
+            const auto half=[&](const std::vector<std::uint8_t>& from) {
+                std::vector<std::uint8_t> next(std::size_t(w)*h);
+                for(std::uint32_t y=0;y<h;++y) for(std::uint32_t x=0;x<w;++x) {
+                    const auto x0=std::min(x*2,width-1),x1=std::min(x*2+1,width-1),y0=std::min(y*2,height-1),y1=std::min(y*2+1,height-1);
+                    next[std::size_t(y)*w+x]=std::uint8_t((from[std::size_t(y0)*width+x0]+from[std::size_t(y0)*width+x1]+from[std::size_t(y1)*width+x0]+from[std::size_t(y1)*width+x1]+2)/4);
+                }
+                return next;
+            };
+            red=half(red);green=half(green);width=w;height=h;
         }
         remixapi_TextureInfoHostImportEXT import{};import.sType=REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT;
         import.vkFormat=37;import.encoding=REMIXAPI_TEXTURE_ENCODING_SMOOTHNESS_IN_GREEN;
@@ -573,6 +665,176 @@ struct Remix::Impl {
         if(code!=REMIXAPI_ERROR_CODE_SUCCESS) return 0;
         note(std::format("specular map {:016X} from {:016X} {}x{} mean={:.2f}",hash,source.hash,source.width,source.height,source.mean));
         textures[hash]=result;return hash;
+    }
+
+    // Remix mods --------------------------------------------------------------
+    // Scenery materials carry an asset key: the Remix hash of their texture, the one Remix lists in its
+    // texture menus, with the hash of the texture's first level as an alias. A Remix mod
+    // (rtx-remix/mods/<mod>/mod.usda) replaces a material named mat_<either hash>, like the Toolkit's mods do.
+    // A mod may also list such hashes in hextile.txt, one per line: those surfaces get hex tiling.
+    std::unordered_set<std::uint64_t> hex_keys;
+    void read_mod_lists() {
+        std::error_code error;
+        for(std::filesystem::directory_iterator it(std::filesystem::path("rtx-remix")/"mods",error),end;!error && it!=end;it.increment(error)) {
+            std::ifstream list(it->path()/"hextile.txt");std::string line;
+            while(std::getline(list,line)) {
+                std::uint64_t value=0;const auto* first=line.data();
+                if(std::from_chars(first,first+std::min<std::size_t>(line.size(),16),value,16).ec==std::errc{} && value) hex_keys.insert(value);
+            }
+        }
+        if(!hex_keys.empty()) note(std::format("hex tiling for {} textures",hex_keys.size()));
+    }
+    static bool scenery(Surface surface) {
+        return surface==Surface::world || surface==Surface::glossy || surface==Surface::wet || surface==Surface::dull || surface==Surface::road ||
+            surface==Surface::damp || surface==Surface::foliage || surface==Surface::reflective;
+    }
+
+    // Asset export -------------------------------------------------------------
+    // While switched on, the game writes what a Remix mod replaces, as it draws it, to rtx-remix/export:
+    //   textures/<hash>.dds        each scenery texture, once: the game's own blocks and mips (BC1-3), or RGBA
+    //   meshes/mesh_<key>.usda     each scenery mesh, once, in the space Remix draws it in, with UVs, normals
+    //                              and a preview material on its texture
+    //   <track>.usda               the track: every mesh at every placement seen while driving
+    //   <track>.json               each texture's hashes and how the game draws it
+    // A mod replaces mat_<texture hash> and mesh_<key>: see the asset keys in material() and upload().
+    struct CensusEntry {
+        std::uint64_t hash=0,key=0;std::uint32_t width=0,height=0;
+        std::map<std::string,std::uint32_t> uses; // "kind surface alpha [level] [shines] [layer]" -> draws
+        std::map<std::uint64_t,std::pair<float,bool>> lit; // Lit variants: key -> glow strength, lamps (else windows).
+    };
+    // A surface the game lights (lit windows, lamps: see painted_lamps) is named apart from the same texture
+    // unlit, by its glow at this hour, so a mod can give each its own material: emission where the game
+    // has it, at the strength the runtime would give it, and none by day.
+    static std::uint64_t lit_key(std::uint64_t texture,float glow) {return handle_hash(mix(mix(texture,0x11E7),std::bit_cast<std::uint32_t>(glow)));}
+    std::map<std::uint64_t,CensusEntry> census;std::uint32_t census_track=0xFFFFFFFF;
+    std::unordered_set<std::uint64_t> exported_textures,exported_meshes;
+    struct Placements {std::uint64_t texture=0;std::vector<Matrix> worlds;std::unordered_set<std::uint64_t> seen;};
+    std::map<std::uint64_t,Placements> placements; // Mesh key -> where it was drawn on this track.
+    static std::filesystem::path export_root() {return std::filesystem::path("rtx-remix")/"export";}
+    void count(const Texture& albedo,Kind kind,Surface surface,Alpha alpha,bool level,bool shines,bool layer) {
+        auto& entry=census[albedo.hash];entry.hash=albedo.hash;entry.key=albedo.key;entry.width=albedo.width;entry.height=albedo.height;
+        constexpr const char* surfaces[]={"world","glossy","wet","dull","foliage","road","water","reflective","damp","paint","traffic_paint","rim","trim","glass","additive","particle","sign"};
+        constexpr const char* alphas[]={"opaque","cutout","blend","additive"};
+        ++entry.uses[std::format("{} {} {}{}{}{}",kind_name(kind),surfaces[unsigned(surface)],alphas[unsigned(alpha)],level?" level":"",shines?" shines":"",layer?" layer":"")];
+    }
+    static void write_dds(const std::filesystem::path& path,std::uint32_t width,std::uint32_t height,std::uint32_t mips,std::uint32_t dxgi,std::span<const std::byte> data) {
+        std::array<std::uint32_t,37> header{};
+        header[0]=0x20534444;header[1]=124;header[2]=0x1|0x2|0x4|0x1000|0x20000|0x80000;header[3]=height;header[4]=width;
+        header[7]=mips;header[19]=32;header[20]=0x4;header[21]=0x30315844; // "DX10"
+        header[27]=0x1000|(mips>1?0x400000|0x8:0);header[32]=dxgi;header[33]=3;header[35]=1;
+        std::ofstream file(path,std::ios::binary|std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(header.data()),sizeof header);file.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size()));
+    }
+    void export_texture(const TextureData& data,const Texture& texture) {
+        if(!exported_textures.insert(texture.hash).second) return;
+        std::error_code error;const auto folder=export_root()/"textures";std::filesystem::create_directories(folder,error);
+        const auto path=folder/std::format("{:016X}.dds",texture.hash);
+        if(std::filesystem::exists(path,error)) return;
+        if(data.format==TextureFormat::dxt1 || data.format==TextureFormat::dxt3 || data.format==TextureFormat::dxt5) {
+            // As stored: blocks of the first level, then each smaller one.
+            const std::size_t block=data.format==TextureFormat::dxt1?8:16;std::size_t size=0;std::uint32_t mips=0;
+            for(;mips<std::max(1U,data.mip_levels);++mips) {
+                const auto w=std::max(1U,data.width>>mips),h=std::max(1U,data.height>>mips);const auto next=std::size_t((w+3)/4)*((h+3)/4)*block;
+                if(size+next>data.bytes.size()) break;
+                size+=next;
+            }
+            if(!mips) return;
+            write_dds(path,data.width,data.height,mips,data.format==TextureFormat::dxt1?72:data.format==TextureFormat::dxt3?75:78,data.bytes.first(size));
+            return;
+        }
+        const auto colors=read_colors(data);const auto texels=std::size_t(data.width)*data.height;
+        if(colors.size()<texels*3) return;
+        std::vector<std::byte> rgba(texels*4);
+        for(std::size_t i=0;i<texels;++i) {
+            for(unsigned c=0;c<3;++c) rgba[i*4+c]=std::byte(colors[i*3+c]);
+            rgba[i*4+3]=std::byte(texture.alphas.size()==texels?texture.alphas[i]:255);
+        }
+        write_dds(path,data.width,data.height,1,29,rgba);
+    }
+    // The geometry upload() just gave Remix, in the space Remix draws it in.
+    std::span<const remixapi_HardcodedVertex> uploaded_vertices;std::span<const std::uint32_t> uploaded_indices;
+    void export_mesh(const Mesh& mesh,const Texture& albedo) {
+        if(!mesh.key || !exported_meshes.insert(mesh.key).second || uploaded_indices.empty()) return;
+        std::error_code error;const auto folder=export_root()/"meshes";std::filesystem::create_directories(folder,error);
+        const auto name=std::format("mesh_{:016X}",mesh.key);const auto path=folder/(name+".usda");
+        if(std::filesystem::exists(path,error)) return;
+        std::string text;text.reserve(uploaded_vertices.size()*96+uploaded_indices.size()*8+2048);
+        const auto list=[&](auto each,std::size_t count) {text+="[";for(std::size_t i=0;i<count;++i) {if(i) text+=", ";each(i);}text+="]";};
+        text+=std::format("#usda 1.0\n(\n    defaultPrim = \"{}\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\ndef Xform \"{}\"\n{{\n",name,name);
+        text+="    def Mesh \"geometry\"\n    {\n        uniform token subdivisionScheme = \"none\"\n        uniform token orientation = \"rightHanded\"\n";
+        text+="        int[] faceVertexCounts = ";list([&](std::size_t) {text+="3";},uploaded_indices.size()/3);
+        // Remix takes clockwise front faces; USD's right-handed default is counter-clockwise.
+        text+="\n        int[] faceVertexIndices = ";list([&](std::size_t i) {const auto corner=i/3*3+(i%3==1?2:i%3==2?1:0);text+=std::to_string(uploaded_indices[corner]);},uploaded_indices.size()/3*3);
+        const auto& v=uploaded_vertices;
+        text+="\n        point3f[] points = ";list([&](std::size_t i) {text+=std::format("({:.5g}, {:.5g}, {:.5g})",v[i].position[0],v[i].position[1],v[i].position[2]);},v.size());
+        text+="\n        normal3f[] normals = ";list([&](std::size_t i) {text+=std::format("({:.4f}, {:.4f}, {:.4f})",v[i].normal[0],v[i].normal[1],v[i].normal[2]);},v.size());
+        text+=" (\n            interpolation = \"vertex\"\n        )\n";
+        // USD puts the texture's origin at the bottom; the game at the top.
+        text+="        texCoord2f[] primvars:st = ";list([&](std::size_t i) {text+=std::format("({:.6g}, {:.6g})",v[i].texcoord[0],1-v[i].texcoord[1]);},v.size());
+        text+=" (\n            interpolation = \"vertex\"\n        )\n";
+        text+=std::format("        rel material:binding = </{}/Looks/mat_{:016X}>\n    }}\n",name,albedo.hash);
+        text+=std::format("    def Scope \"Looks\"\n    {{\n        def Material \"mat_{:016X}\"\n        {{\n",albedo.hash);
+        text+="            token outputs:surface.connect = <Shader.outputs:surface>\n            def Shader \"Shader\"\n            {\n";
+        text+="                uniform token info:id = \"UsdPreviewSurface\"\n                color3f inputs:diffuseColor.connect = <../Texture.outputs:rgb>\n";
+        text+="                float inputs:roughness = 0.7\n                token outputs:surface\n            }\n";
+        text+="            def Shader \"Texture\"\n            {\n                uniform token info:id = \"UsdUVTexture\"\n";
+        text+=std::format("                asset inputs:file = @../textures/{:016X}.dds@\n",albedo.hash);
+        text+="                float2 inputs:st.connect = <../Reader.outputs:result>\n                token inputs:wrapS = \"repeat\"\n                token inputs:wrapT = \"repeat\"\n";
+        text+="                float3 outputs:rgb\n            }\n            def Shader \"Reader\"\n            {\n                uniform token info:id = \"UsdPrimvarReader_float2\"\n";
+        text+="                string inputs:varname = \"st\"\n                float2 outputs:result\n            }\n        }\n    }\n}\n";
+        std::ofstream(path,std::ios::binary|std::ios::trunc)<<text;
+    }
+    void export_place(const Instance& instance) {
+        const auto& mesh=*instance.mesh;
+        if(!mesh.key || !exported_meshes.contains(mesh.key)) return;
+        const auto found=materials.find(mesh.material);
+        auto& entry=placements[mesh.key];if(found!=materials.end()) entry.texture=found->second.texture;
+        const auto world=mirrored(instance.world);
+        // One placement per pose: rotation to a thousandth, position to 5 cm.
+        std::uint64_t pose=0x9A1C;
+        for(unsigned i=0;i<3;++i) for(unsigned j=0;j<4;++j) pose=mix(pose,std::uint64_t(std::llround(world.m[i][j]*(j==3?20:1000))));
+        if(entry.worlds.size()<1024 && entry.seen.insert(pose).second) entry.worlds.push_back(world);
+    }
+    void write_census() {
+        if(census.empty() || census_track==0xFFFFFFFF) {census.clear();placements.clear();return;}
+        std::error_code error;const auto folder=export_root();std::filesystem::create_directories(folder,error);
+        const auto course=courses[census_track%courses.size()];
+        const auto stem=std::format("{}{}{}",course.id,census_track>=courses.size()?"-reverse":"",race.weather?"-weather":"");
+        {
+            std::ofstream file(folder/(stem+".json"),std::ios::trunc);
+            file<<"{\"track\":\""<<course.id<<"\",\"textures\":[\n";
+            bool first=true;
+            for(const auto& [hash,entry]:census) {
+                file<<(first?"":",\n")<<std::format(R"({{"hash":"{:016X}","key":"{:016X}","width":{},"height":{},"uses":{{)",entry.hash,entry.key,entry.width,entry.height);
+                bool inner=true;for(const auto& [use,draws]:entry.uses) {file<<(inner?"":",")<<'"'<<use<<"\":"<<draws;inner=false;}
+                file<<"}";
+                if(!entry.lit.empty()) {
+                    file<<",\"lit\":[";inner=true;
+                    for(const auto& [key,variant]:entry.lit) {file<<(inner?"":",")<<std::format(R"({{"key":"{:016X}","glow":{},"lamps":{}}})",key,variant.first,variant.second);inner=false;}
+                    file<<"]";
+                }
+                file<<"}";first=false;
+            }
+            file<<"\n]}\n";
+        }
+        // The track as a stage, like a capture's: one instance per placement, referencing the meshes above.
+        std::size_t count=0;
+        {
+            std::ofstream file(folder/(stem+".usda"),std::ios::trunc);
+            file<<"#usda 1.0\n(\n    defaultPrim = \"RootNode\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\ndef Xform \"RootNode\"\n{\n    def Xform \"instances\"\n    {\n";
+            for(const auto& [key,entry]:placements) for(std::size_t n=0;n<entry.worlds.size();++n,++count) {
+                const auto& m=entry.worlds[n].m;
+                file<<std::format("        def Xform \"inst_{:016X}_{}\" (\n            prepend references = @./meshes/mesh_{:016X}.usda@\n        )\n        {{\n",key,n,key);
+                // USD multiplies row vectors: the translation is the last row. Remix's captures place things in
+                // the world mirrored in X from what it is sent (meshes themselves are not), and so does this stage.
+                file<<std::format("            matrix4d xformOp:transform = ( ({}, {}, {}, 0), ({}, {}, {}, 0), ({}, {}, {}, 0), ({}, {}, {}, 1) )\n",
+                    -m[0][0],m[1][0],m[2][0],-m[0][1],m[1][1],m[2][1],-m[0][2],m[1][2],m[2][2],-m[0][3],m[1][3],m[2][3]);
+                file<<"            uniform token[] xformOpOrder = [\"xformOp:transform\"]\n        }\n";
+            }
+            file<<"    }\n}\n";
+        }
+        note(std::format("export: {} textures, {} meshes at {} placements written for {} in {}",census.size(),placements.size(),count,stem,path_text(folder)));
+        census.clear();placements.clear();
     }
 
     // Materials --------------------------------------------------------------
@@ -595,6 +857,7 @@ struct Remix::Impl {
         if(light) hash=handle_hash(mix(mix(hash,light),std::bit_cast<std::uint32_t>(strength)));
         const bool painted_body=surface==Surface::paint || surface==Surface::traffic_paint;
         if(painted_body && albedo) hash=handle_hash(mix(mix(hash,std::uint64_t(options.paint)<<16|unsigned(options.coat)<<2|unsigned(options.matte_trim)<<1|unsigned(race.rain)),albedo->flakes));
+        if(surface==Surface::glossy || surface==Surface::road) hash=handle_hash(mix(hash,0x40AD0000U|unsigned(std::clamp(options.road_detail,0,100))));
         std::array<std::uint64_t,3> finish{};std::wstring flakes_path,rough_path;
         if(auto found=materials.find(hash);found!=materials.end()) {found->second.last_used=frame;return hash;}
         const auto path=albedo?std::format(L"0x{:016X}",albedo->hash):std::wstring();
@@ -609,7 +872,7 @@ struct Remix::Impl {
         remixapi_MaterialInfoOpaqueSkyLitParticleEXT sky_lit{};
         remixapi_MaterialInfoOpaqueSpecGlossEXT spec_gloss{};
         remixapi_MaterialInfoDielectricSpecularEXT reflectance{};
-        std::uint64_t gloss_hash=0;std::wstring gloss_path;
+        std::uint64_t gloss_hash=0;std::wstring gloss_path;const PaintRecipe* recipe=nullptr;
         if(surface==Surface::glass) {
             // Vehicle windows are single-sided panes in the original meshes.
             translucent.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
@@ -634,6 +897,15 @@ struct Remix::Impl {
             pbr.specularWeight=1;pbr.specularColor=float3(1,1,1);pbr.specularIor=1.5f;
             pbr.coatColor=float3(1,1,1);pbr.fuzzColor=float3(1,1,1);pbr.fuzzRoughness=.5f;
             opaque.pNext=&pbr;
+            // The roughness comes from a generated map: see gloss().
+            const auto use_gloss=[&] {
+                gloss_path=std::format(L"0x{:016X}",gloss_hash);opaque.roughnessTexture=gloss_path.c_str();opaque.roughnessConstant=0;
+                spec_gloss.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SPEC_GLOSS_EXT;
+                spec_gloss.roughnessEncoding=REMIXAPI_TEXTURE_ENCODING_SMOOTHNESS_IN_GREEN;spec_gloss.metalAlbedoLuminanceMax=1;
+                reflectance.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT;
+                reflectance.bodySize=24;reflectance.revision=2;reflectance.dielectricSpecular=float3(.04,.04,.04);
+                pbr.specularWeight=1;pbr.pNext=&spec_gloss;spec_gloss.pNext=&reflectance;
+            };
             switch(surface) {
             case Surface::world:opaque.roughnessConstant=.75f;pbr.diffuseRoughness=.5f;break;
             // Scenery the original gave a sun highlight: asphalt, glass fronts, metal.
@@ -641,14 +913,7 @@ struct Remix::Impl {
                 opaque.roughnessConstant=.7f;pbr.diffuseRoughness=.5f;pbr.specularWeight=.5f;
                 if(albedo) gloss_hash=gloss(*albedo,surface==Surface::wet,surface==Surface::damp);
                 if(surface==Surface::damp) {opaque.roughnessConstant=.3f;pbr.specularWeight=1;}
-                if(gloss_hash) {
-                    gloss_path=std::format(L"0x{:016X}",gloss_hash);opaque.roughnessTexture=gloss_path.c_str();opaque.roughnessConstant=0;
-                    spec_gloss.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SPEC_GLOSS_EXT;
-                    spec_gloss.roughnessEncoding=REMIXAPI_TEXTURE_ENCODING_SMOOTHNESS_IN_GREEN;spec_gloss.metalAlbedoLuminanceMax=1;
-                    reflectance.sType=REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT;
-                    reflectance.bodySize=24;reflectance.revision=2;reflectance.dielectricSpecular=float3(.04,.04,.04);
-                    pbr.specularWeight=1;pbr.pNext=&spec_gloss;spec_gloss.pNext=&reflectance;
-                }
+                if(gloss_hash) use_gloss();
                 break;
             // Dry concrete: what the texture says about gloss is left out.
             case Surface::dull:opaque.roughnessConstant=.9f;pbr.diffuseRoughness=.6f;pbr.specularWeight=.2f;break;
@@ -662,7 +927,11 @@ struct Remix::Impl {
                     pbr.pNext=&thin;
                 }
                 break;
-            case Surface::road:opaque.roughnessConstant=.55f;pbr.diffuseRoughness=.8f;break;
+            case Surface::road:
+                opaque.roughnessConstant=.55f;pbr.diffuseRoughness=.8f;
+                if(albedo && options.road_detail>0) gloss_hash=gloss(*albedo,false,false,true);
+                if(gloss_hash) use_gloss();
+                break;
             case Surface::water:opaque.roughnessConstant=.06f;pbr.specularIor=1.33f;break;
             case Surface::reflective:opaque.roughnessConstant=.08f;break;
             case Surface::paint:case Surface::traffic_paint:
@@ -676,6 +945,7 @@ struct Remix::Impl {
                 // paint also keeps more of its own brightness. glass_alpha is the paleness.
                 opaque.roughnessConstant=.5f;pbr.diffuseRoughness=.1f;
                 if(albedo && options.paint==1) {opaque.roughnessConstant=race.rain?.18f:.28f;break;}
+                recipe=albedo && surface==Surface::paint?paint_recipe(options.paint):nullptr;
                 if(albedo && albedo->flakes) {
                     flakes_path=std::format(L"0x{:016X}",albedo->flakes);finish[1]=albedo->flakes;
                     opaque.metallicTexture=flakes_path.c_str();
@@ -684,10 +954,16 @@ struct Remix::Impl {
                     // they face the sky, dark along the sides.
                     opaque.roughnessConstant=options.paint==0?.3f:.4f;
                 }
+                if(recipe) {
+                    opaque.roughnessConstant=recipe->rough;if(recipe->film>0) {opaque.thinFilmThickness_hasvalue=1;opaque.thinFilmThickness_value=recipe->film;}
+                    if(!recipe->coat) break;
+                }
                 pbr.flags|=REMIXAPI_OPEN_PBR_FLAG_COAT;pbr.coatIor=1.6f;pbr.coatDarkening=.5f-.2f*std::min(glass_alpha/.5f,1.f);
                 coat.clearCoatWeight=1;coat.clearCoatRoughness=race.rain?.02f:.025f;
+                if(recipe && recipe->depth>0) {const auto through=coat_tint(*recipe,albedo->paint_color[0],albedo->paint_color[1],albedo->paint_color[2]);pbr.coatColor={through[0],through[1],through[2]};pbr.coatDarkening=1;}
+                if(recipe && recipe->film>0) {coat.pearlescentColor={.62f,.16f,.95f};coat.pearlescentWeight=1;coat.pearlescentExponent=1.6f;} // Violet towards the edges.
                 if(albedo) {
-                    const auto reflected=std::sqrt(coat_reflectivity(glass_alpha,pbr.coatDarkening)*float(options.coat)/100);
+                    const auto reflected=std::sqrt((recipe?coat_reflection:coat_reflectivity(glass_alpha,pbr.coatDarkening))*float(options.coat)/100);
                     pbr.coatIor=std::clamp((1+reflected)/(1-reflected),1.f,3.f);if(!options.coat) coat.clearCoatWeight=0;
                 }
                 if(albedo && albedo->coat && options.matte_trim) {pbr.coatWeightTexture=finish[0]=albedo->coat;pbr.coatWeightTextureChannel=0;}
@@ -717,6 +993,17 @@ struct Remix::Impl {
             case Surface::glass:break;
             }
         }
+        // The key Remix mods find this material by: see read_mod_lists().
+        remixapi_AssetKeyEXT asset{};
+        const bool keyed=albedo && scenery(surface);
+        if(keyed) {
+            // A lit surface has its own key (see lit_key) and no alias, so a mod's unlit material for the
+            // texture never takes its night glow away.
+            const bool glowing=light && strength>0;
+            asset.sType=REMIXAPI_STRUCT_TYPE_ASSET_KEY_EXT;asset.pNext=info.pNext;asset.key=glowing?lit_key(albedo->hash,strength):albedo->hash;
+            asset.aliases_values=&albedo->key;asset.aliases_count=albedo->key && !glowing?1:0;
+            info.pNext=&asset;
+        }
         std::wstring light_path;
         if(light) {
             light_path=std::format(L"0x{:016X}",light);info.emissiveTexture=light_path.c_str();
@@ -725,7 +1012,8 @@ struct Remix::Impl {
         remixapi_MaterialHandle handle=nullptr;
         const auto code=api.CreateMaterial(&info,&handle);check(code,"CreateMaterial");
         if(code!=REMIXAPI_ERROR_CODE_SUCCESS) return 0;
-        materials[hash]={hash,albedo?albedo->hash:0,frame,gloss_hash,light,surface,address,finish,painted_body?glass_alpha:0,race.track};return hash;
+        materials[hash]={hash,albedo?albedo->hash:0,frame,gloss_hash,light,surface,address,finish,painted_body?glass_alpha:0,race.track,
+            keyed && (hex_keys.contains(albedo->hash) || hex_keys.contains(albedo->key))};return hash;
     }
 
     // Geometry ---------------------------------------------------------------
@@ -828,6 +1116,10 @@ struct Remix::Impl {
         remixapi_MeshInfoRefreshGeometryEXT again{};again.sType=REMIXAPI_STRUCT_TYPE_MESH_INFO_REFRESH_GEOMETRY_EXT;
         remixapi_MeshInfo info{};info.sType=REMIXAPI_STRUCT_TYPE_MESH_INFO;info.hash=mesh.hash;info.pNext=refresh?&again:nullptr;
         info.surfaces_values=&surface;info.surfaces_count=1;
+        // Scenery is named by geometry and texture alone, so a mod's mesh_<key> survives changes to the settings.
+        remixapi_AssetKeyEXT asset{};
+        if(mesh.key) {asset.sType=REMIXAPI_STRUCT_TYPE_ASSET_KEY_EXT;asset.pNext=info.pNext;asset.key=mesh.key;info.pNext=&asset;}
+        uploaded_vertices=vertices;uploaded_indices=indices;
         remixapi_MeshHandle handle=nullptr;
         // The batched call leaves a mesh that exists as it was, whatever it is asked.
         const auto create=api.CreateMeshBatched && !refresh?api.CreateMeshBatched:api.CreateMesh;
@@ -1036,7 +1328,9 @@ struct Remix::Impl {
         else if(kind==Kind::water) surface=std::abs(constants[189][0])+std::abs(constants[189][1])>1e-6f?Surface::water:dull_ground(draw,attribute)?Surface::dull:Surface::glossy; // Only water scrolls.
         else if(kind==Kind::reflective) surface=Surface::reflective;
         else if(alpha==Alpha::cutout) surface=Surface::foliage;
-        else if(bare) surface=airport() && !options.airport_shine?Surface::dull:Surface::wet;
+        // Only the airport's are wet textures. Elsewhere a bare road is dry asphalt with the usual specular map;
+        // in the rain it turns damp below, like the other roads.
+        else if(bare) surface=!airport()?Surface::glossy:options.airport_shine?Surface::wet:Surface::dull;
         else if(alpha==Alpha::blend && kind==Kind::prelit && dull_ground(draw,attribute)) surface=Surface::dull; // Paint on a dull road.
         if(alpha==Alpha::additive) surface=Surface::additive;
         // Only the airport has wet textures. Elsewhere the dry road gets a film of water.
@@ -1066,14 +1360,21 @@ struct Remix::Impl {
             if(recording()) note(std::format("  shining {}x{} {:016X} added={:08X}",albedo->width,albedo->height,albedo->hash,added));
             if(peak>=16) {shine=std::round(float(peak)/16)/16;lit=painted_lamps(*albedo,*draw.textures[stage].data);}
         }
+        const float glow=lit && lit->picture?(lit->crisp && lit->lamps?lamp_glow():lens_strength()*(lit->crisp?3:1))*shine:0;
         const auto material_hash=material(surface,albedo,address,surface==Surface::glass?(constant_alpha>=0?constant_alpha:.5f):surface==Surface::sign?sign_strength():paleness,
-            lit?lit->picture:0,lit && lit->picture?(lit->crisp && lit->lamps?lamp_glow():lens_strength()*(lit->crisp?3:1))*shine:0);
+            lit?lit->picture:0,glow);
         if(!material_hash) {skip(draw,kind,"material");return;}
+        if(options.export_assets && albedo && scenery(surface)) {
+            census_track=race.track;
+            count(*albedo,kind,surface,alpha,level_ground(draw,attribute),shines,alpha==Alpha::blend && kind==Kind::prelit && state.depth_test && !lines);
+            if(glow>0) census[albedo->hash].lit.try_emplace(lit_key(albedo->hash,glow),glow,lit->lamps);
+        }
 
         // Identify geometry by content, so a mesh keeps its handle wherever the
         // game streams it, and by its place in memory once it is seen to deform.
-        auto content=mix(mix(mix(0x6E05,unsigned(kind)),state.primitive),material_hash);
-        auto place=mix(mix(content,draw.count),draw.indices.size());
+        // content starts as the geometry alone, and takes in the material at the end.
+        auto content=mix(mix(0x6E05,unsigned(kind)),state.primitive);
+        auto place=mix(mix(mix(content,material_hash),draw.count),draw.indices.size());
         for(unsigned i=0;i<16;++i) {
             if(draw.layout[i].stream>=16) continue;
             content=mix(content,std::uint64_t(i)<<32|draw.layout[i].offset<<8|draw.layout[i].format);
@@ -1092,7 +1393,8 @@ struct Remix::Impl {
         if(kind==Kind::car_morph_local) content=hash_bytes(content,std::as_bytes(std::span(constants[111])));
         if(program.uv_scroll) {content=hash_bytes(content,std::as_bytes(std::span(constants[189]).first(2)));}
         const auto occurrence=occurrences[place]++;
-        place=handle_hash(mix(place,0xD15C0000ULL+occurrence));content=handle_hash(content);
+        const auto geometry=content;
+        place=handle_hash(mix(place,0xD15C0000ULL+occurrence));content=handle_hash(mix(content,material_hash));
 
         auto& slot=slots[place];
         if(slot.content && slot.content!=content && slot.last_used+2>=frame) slot.changes+=4;
@@ -1105,6 +1407,8 @@ struct Remix::Impl {
         } else if(auto found=meshes.find(place);found!=meshes.end()) {
             mesh=&found->second;refresh=!unchanged;
         }
+        // A mesh made before the export was switched on is sent once more, to be written.
+        if(mesh && options.export_assets && mesh->key && !exported_meshes.contains(mesh->key)) refresh=true;
         if(!mesh || refresh) {
             triangles(state.primitive,draw.count,draw.indices,flip,triangle_indices);
             for(auto& index:triangle_indices) index-=low;
@@ -1151,10 +1455,13 @@ struct Remix::Impl {
             Mesh candidate=mesh?*mesh:Mesh{hash,material_hash,frame};
             // A changed topology cannot be refreshed in place.
             if(refresh && (slot.vertices!=decoded.size() || slot.indices!=triangle_indices.size())) {
+                release_fixed([&](const Fixed& i) {return i.mesh->hash==hash;});
                 api.DestroyMesh(reinterpret_cast<remixapi_MeshHandle>(hash));refresh=false;
             }
             candidate.lasting=!slot.dynamic && !slot.changes && !program.uv_scroll && kind!=Kind::fixed && kind!=Kind::car_morph && kind!=Kind::car_morph_local;candidate.track=race.track;
+            candidate.key=albedo && scenery(surface) && !slot.dynamic && !lines?handle_hash(mix(mix(geometry,albedo->hash),0x3E5A)):0;
             if(!upload(candidate,normals,refresh)) {skip(draw,kind,"geometry");return;}
+            if(options.export_assets && albedo && candidate.key) {export_texture(*draw.textures[stage].data,*albedo);export_mesh(candidate,*albedo);}
             slot.vertices=decoded.size();slot.indices=triangle_indices.size();
             candidate.faces.reset();candidate.lies=false;candidate.tests=0;candidate.fixtures.reset();
             if(normals && facing_votes<4000 && facing_votes>-4000) count_facing();
@@ -1199,6 +1506,8 @@ struct Remix::Impl {
         instance.sky=instance.opaque && !state.depth_write && !state.polygon_offset && !lines;
         if(instance.opaque && state.depth_write) depth_written=true;
         if(surface==Surface::additive && !state.depth_write) instance.categories|=REMIXAPI_INSTANCE_CATEGORY_BIT_PARTICLE;
+        if(alpha==Alpha::opaque)
+            if(const auto found=materials.find(material_hash);found!=materials.end() && found->second.hex) instance.categories|=REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING;
         if(alpha!=Alpha::opaque && alpha!=Alpha::additive && (state.polygon_offset || (kind==Kind::road && !state.depth_write)))
             instance.categories|=REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC;
         // Road arrows and lettering, and whatever else lies on something solid, are
@@ -1206,8 +1515,153 @@ struct Remix::Impl {
         instance.layer=alpha==Alpha::blend && kind==Kind::prelit && state.depth_test && !lines;
         if(instance.layer && !state.depth_write && level_ground(draw,attribute)) mesh->lies=true;
         if(recording() && made) note(std::format("  created {} dynamic={} refresh={} changes={} alpha={:.2f} scroll={}",kind_name(kind),slot.dynamic,refresh,slot.changes,constant_alpha,program.uv_scroll));
+        find_part(instance,draw,geometry,index_hash,low,high,attribute);if(instance.part>=0 && albedo) instance.sheet=albedo->key;
         if(recording()) record(draw,kind,bare?"bare":alpha==Alpha::opaque?"opaque":alpha==Alpha::cutout?"cutout":alpha==Alpha::blend?"blend":"additive",albedo,mesh,instance.categories);
         instances.push_back(std::move(instance));
+    }
+    // Remastered bodies -------------------------------------------------------
+    std::unique_ptr<RemixCars> bodies;
+    struct Shape {int part=-1;std::shared_ptr<const std::vector<std::array<float,3>>> points;std::uint64_t last_used=0;};
+    std::unordered_map<std::uint64_t,Shape> shapes;           // By geometry.
+    std::unordered_map<std::uint64_t,int> outlines;           // Triangles and counts of parts once seen undamaged.
+    struct Racer {unsigned id=0;Vector place{},step{};std::uint64_t seen=0;};std::vector<Racer> racers;unsigned next_racer=1;
+    std::size_t cars_shown=0;
+    unsigned remakes() const {return unsigned(options.roadster)|unsigned(options.car_set)<<8|unsigned(options.coupe)<<9;}
+    // The choice whose outlines are in use. A new one starts with the next frame; until then a part must not be
+    // remembered under it, or the car would keep its original body.
+    unsigned chosen_remakes=0;
+    // Which part of a remastered car a draw belongs to, and where its points are now.
+    template<class Attribute> void find_part(Instance& instance,const RemixDraw& draw,std::uint64_t geometry,std::uint64_t index_hash,std::uint32_t low,std::uint32_t high,const Attribute& attribute) {
+        const auto kind=instance.kind;if(!chosen_remakes || !bodies || !(is_car(kind) || kind==Kind::lit) || !bodies->plausible(high-low+1)) return;
+        const auto key=mix(geometry,chosen_remakes);auto found=shapes.find(key);
+        if(found==shapes.end()) {
+            const auto& constants=draw.constants;const auto count=high-low+1;
+            std::vector<std::array<float,3>> rest(count),now;
+            for(std::uint32_t i=0;i<count;++i) {const auto p=attribute(0,low+i);rest[i]={p[0],p[1],p[2]};}
+            Shape shape;const auto outline=mix(mix(index_hash,count),draw.indices.size()^std::uint64_t(chosen_remakes)<<40);
+            shape.part=bodies->recognise(rest);
+            if(shape.part>=0) outlines[outline]=shape.part;
+            // Dents may also be written into the points themselves.
+            else if(const auto known=outlines.find(outline);is_car(kind) && known!=outlines.end()) shape.part=known->second;
+            if(shape.part>=0 && is_car(kind)) {
+                now=std::move(rest);
+                if(kind!=Kind::car) for(std::uint32_t i=0;i<count;++i) {
+                    const auto target=attribute(12,low+i);auto factor=constants[111][3];auto& p=now[i];
+                    if(kind==Kind::car_morph_local) {
+                        const auto limits=attribute(9,low+i);const auto range=constants[111][3];float squared=0;
+                        for(unsigned a=0;a<3;++a) {const auto d=p[a]-constants[111][a];squared+=d*d;}
+                        factor=range!=0?std::min(std::max((range-squared)/range,limits[2]),limits[3]):limits[2];
+                    }
+                    for(unsigned a=0;a<3;++a) p[a]+=(target[a]-p[a])*factor;
+                }
+                shape.points=std::make_shared<const std::vector<std::array<float,3>>>(std::move(now));
+                if(!dump.empty() && first_shapes.insert(shape.part).second) note(std::format("remastered car: part {} recognised, {} points, {}",shape.part,count,kind_name(kind)));
+            }
+            found=shapes.emplace(key,std::move(shape)).first;
+        }
+        found->second.last_used=frame;instance.part=found->second.part;instance.shape=found->second.points;instance.shape_id=key;
+    }
+    std::unordered_set<int> first_shapes;
+    // The game draws a car's body first, then what hangs on it, its wheels last.
+    std::vector<RemixCars::Car> replaced_cars;unsigned lamp_covers=0;
+    // The GT-R lights the road from its own lamps: what the game's lights of such a car become.
+    std::vector<SceneLight> own_lights;                                     // Everything reported, with those lights moved.
+    std::unordered_map<std::uint64_t,std::vector<Vector>> moved_glows;      // By light: the lamps its glows may move to.
+    static int lamp_kind(LightKind kind) {return kind==LightKind::headlight?0:kind==LightKind::tail?1:kind==LightKind::brake?2:kind==LightKind::reverse?3:kind==LightKind::indicator?4:-1;}
+    // Where a light sits on this car, if it belongs to it. The next car may be close, so each kind only counts at its own end.
+    static std::optional<Vector> lamp_place(const Matrix& back,const SceneLight& light,int kind) {
+        const auto p=back.point({light.position[0],light.position[1],light.position[2]});
+        if(std::abs(p[0])>1.15 || std::abs(p[1])>1.4 || std::abs(p[2])>3.1 || (kind==0 && p[2]<0) || (kind>=1 && kind<=3 && p[2]>0)) return {};
+        return p;
+    }
+    void move_lights() {
+        own_lights.clear();moved_glows.clear();if(std::none_of(replaced_cars.begin(),replaced_cars.end(),[](const auto& c) {return RemixCars::own_lamps(c.model);})) return;
+        std::vector<std::optional<Matrix>> backs;for(const auto& car:replaced_cars) {Matrix body;body.m=car.parts[0].world;backs.push_back(RemixCars::own_lamps(car.model)?inverse(body):std::optional<Matrix>{});}
+        for(const auto& light:reported) {
+            const int kind=lamp_kind(light.kind);bool moved=false;
+            if(kind>=0 && kind!=3) for(std::size_t n=0;n<replaced_cars.size() && !moved;++n) {
+                if(!backs[n]) continue;const auto place=lamp_place(*backs[n],light,kind);if(!place) continue;
+                const auto& car=replaced_cars[n];Matrix body;body.m=car.parts[0].world;const auto lift=bodies->raised(car.id);const double side=(*place)[0]<0?-1:1;
+                const auto lamps=RemixCars::lamps_of(car.model,kind);
+                auto& glows=moved_glows[light.id];
+                for(std::size_t i=0;i<lamps.size();++i) {
+                    const auto& lamp=lamps[i];auto own=light;own.bulbs.clear();own.id=mix(light.id,0x67D0+i);own.radius=float(lamp.radius);own.level=light.level*float(lamp.share);
+                    const auto at=body.point({side*lamp.x,lamp.y+lift,lamp.z}),way=normalized(body.direction({0,0,lamp.z<0?-1.:1.}));
+                    for(unsigned a=0;a<3;++a) {own.position[a]=float(at[a]);own.direction[a]=float(way[a]);}
+                    if(kind==1 || kind==2) {
+                        own.color={1,.072f,.047f};                             // The red of these lamps.
+                        if(car.model==RemixCars::gtr && i==2 && car.lamps&(side>0?16U:32U)) own.level=0;     // It is flashing amber.
+                        if(i+1<lamps.size()) glows.push_back(at);
+                    } else glows.push_back(at);
+                    own_lights.push_back(std::move(own));
+                }
+                moved=true;
+            }
+            if(!moved) own_lights.push_back(light);
+        }
+        if(recording()) {
+            note(std::format("GT-R lights: {} of the game's lights became {}",moved_glows.size(),own_lights.size()-(reported.size()-moved_glows.size())));
+            Matrix body;body.m=replaced_cars[0].parts[0].world;
+            if(backs[0]) for(const auto& light:reported) if(const int kind=lamp_kind(light.kind);kind>=0) if(const auto p=lamp_place(*backs[0],light,kind))
+                note(std::format("  game's lamp kind={} lit={} at left {:.3f} up {:.3f} ahead {:.3f} bulbs={}",kind,light.lit,(*p)[0],(*p)[1],(*p)[2],light.bulbs.size()));
+        }
+    }
+    void find_cars() {
+        replaced_cars.clear();own_lights.clear();moved_glows.clear();lamp_covers=0;cars_shown=0;std::erase_if(shapes,[&](const auto& i) {return i.second.last_used+240<frame;});std::erase_if(racers,[&](const Racer& r) {return r.seen+60<frame;});
+        if(!remakes() || !bodies || !bodies->known()) return;
+        auto& cars=replaced_cars;std::vector<Vector> places;
+        for(auto& i:instances) {
+            if(i.part<0 || i.sky || !i.world.finite()) continue;
+            const auto model=RemixCars::model_of(i.part);
+            // A car whose remake is still loading keeps its original parts, and so do those drawn after it.
+            if(i.part%64==RemixCars::hull) {cars.emplace_back();cars.back().model=bodies->ready(model)?model:0;cars.back().sheet=i.sheet;places.push_back(i.world.translation());}
+            if(cars.empty() || !cars.back().model) continue;
+            const int role=bodies->role_in(cars.back().model,i.part);if(role<0) continue;
+            if(bodies->is_wheel(i.part)) {
+                const auto t=i.world.translation();const auto& p=places.back();if(length({t[0]-p[0],t[1]-p[1],t[2]-p[2]})>60) continue;
+            }
+            i.replaced=true;cars.back().parts.push_back({role,i.world.m,i.shape,i.shape_id,i.blend.tinted?i.blend.tint:0xFFFFFFFF});
+        }
+        for(std::size_t n=cars.size();n-->0;) if(!cars[n].model) {cars.erase(cars.begin()+std::ptrdiff_t(n));places.erase(places.begin()+std::ptrdiff_t(n));}
+        // Lit lamps are pieces of their own, in another kind of draw, hung exactly where the body is.
+        auto& covers=lamp_covers;
+        for(auto& i:instances) {
+            if(i.replaced || i.sky || is_car(i.kind) || i.mesh->radius>3 || !i.world.finite()) continue;
+            for(const auto& car:cars) {
+                Matrix body;body.m=car.parts[0].world;
+                if(near_matrix(i.world,body,.01,.03)) {i.replaced=true;++covers;break;}
+            }
+        }
+        const auto hour=current_hour();const bool dark=hour==Hour::night || hour==Hour::dusk;
+        for(std::size_t n=0;n<cars.size();++n) {
+            // The same car as in the last frame is the one nearest to where it was heading.
+            const auto& place=places[n];Racer* best=nullptr;double nearest=6;
+            for(auto& r:racers) {
+                if(r.seen==frame) continue;
+                const auto d=std::min(length({r.place[0]+r.step[0]-place[0],r.place[1]+r.step[1]-place[1],r.place[2]+r.step[2]-place[2]}),length({r.place[0]-place[0],r.place[1]-place[1],r.place[2]-place[2]}));
+                if(d<nearest) {nearest=d;best=&r;}
+            }
+            if(!best) {racers.push_back({next_racer++,place,{},frame});best=&racers.back();}
+            else {for(unsigned a=0;a<3;++a) best->step[a]=place[a]-best->place[a];best->place=place;best->seen=frame;}
+            cars[n].id=best->id;
+            Matrix body;body.m=cars[n].parts[0].world;const auto back=inverse(body);if(!back) continue;
+            for(const auto& light:reported) {
+                const int kind=lamp_kind(light.kind);
+                if(kind<0 || !(light.lit || (dark && kind<2)) || light.level<=.5f) continue;
+                if(const auto p=lamp_place(*back,light,kind)) cars[n].lamps|=kind<4?1U<<kind:(*p)[0]>0?16U:32U;
+            }
+        }
+        move_lights();
+    }
+    void replace_cars() {
+        const auto& cars=replaced_cars;if(cars.empty() || !bodies) return;
+        RemixCars::Look look;look.frame=frame;look.glow=lens_strength()*.3;look.paint=options.paint;look.coat=options.coat;look.rain=race.rain;
+        look.height=.085*(100-std::clamp(options.roadster_height,0,100))/100.*(options.roadster==2);look.lean=std::clamp(options.roadster_lean,0,100)/100.;
+        bodies->draw(cars,look);cars_shown=cars.size();
+        if(recording()) {
+            std::string text;for(const auto& c:cars) text+=std::format(" car {} parts={} lamps={}",c.id,c.parts.size(),c.lamps);
+            note(std::format("remastered cars: {}{} lamp covers hidden={}",cars.size(),text,lamp_covers));
+        }
     }
     // The original reflects a cube map in the painted parts of a car, by a strength
     // it sets for each part. Traffic keeps it at any distance while path tracing (see
@@ -1239,7 +1693,8 @@ struct Remix::Impl {
     // paint from black plastic.
     void car_finish(Texture& image,Surface surface,const TextureData& data) {
         const bool rim=surface==Surface::rim;
-        const double metal=rim?1:options.paint==0?.42:surface==Surface::paint?(options.paint==4?.3:options.paint==3?.6:0):options.paint==3?.45:0;
+        const auto* recipe=surface==Surface::paint?paint_recipe(options.paint):nullptr;
+        const double metal=rim?1:recipe?recipe->metal:options.paint==0?.42:surface==Surface::paint?(options.paint==4?.3:options.paint==3?.6:0):options.paint==3?.45:0;
         const auto coat=rim?0:handle_hash(mix(0xC0A7,image.hash)),rough=rim?handle_hash(mix(0x50F7,image.hash)):0;
         const auto flakes=metal>0?handle_hash(mix(mix(0xF1A5,image.hash),rim?1000:std::llround(metal*100))):0;
         const auto keep=[&](std::uint64_t hash) {
@@ -1639,8 +2094,61 @@ struct Remix::Impl {
         sprites.push_back(std::move(batch));
     }
 
+    // Replaced scenery -------------------------------------------------------
+    // This runtime loses a mesh replacement drawn with DrawInstance: it never marks it as seen, and
+    // collects it before the frame is traced, together with an original the mod keeps. Retained
+    // instances are marked. Mods list the asset keys of the meshes they replace in replaced-meshes.txt.
+    PFN_remixapi_CreateRetainedInstance create_fixed=nullptr;PFN_remixapi_UpdateRetainedInstances update_fixed=nullptr;
+    PFN_remixapi_DestroyRetainedInstances destroy_fixed=nullptr;PFN_remixapi_DrawRetainedInstances draw_fixed=nullptr;
+    std::unordered_set<std::uint64_t> replaced_meshes;std::vector<Fixed> fixed;std::unordered_map<std::uint64_t,std::vector<std::size_t>> fixed_by_mesh;
+    std::vector<Instance> displaced;
+    void find_replaced() {
+        const auto find=[&](auto& call,const char* name) {call=reinterpret_cast<std::remove_reference_t<decltype(call)>>(GetProcAddress(library,name));return call!=nullptr;};
+        if(!(find(create_fixed,"remixapi_CreateRetainedInstance") & find(update_fixed,"remixapi_UpdateRetainedInstances") & find(destroy_fixed,"remixapi_DestroyRetainedInstances") & find(draw_fixed,"remixapi_DrawRetainedInstances"))) return;
+        std::error_code error;
+        for(const auto& mod:std::filesystem::directory_iterator("rtx-remix/mods",error)) {
+            std::ifstream list(mod.path()/"replaced-meshes.txt");
+            for(std::string line;std::getline(list,line);) if(!line.empty() && line[0]!='#') if(const auto key=std::strtoull(line.c_str(),nullptr,16)) replaced_meshes.insert(key);
+        }
+        note(std::format("replaced meshes: {}",replaced_meshes.size()));
+    }
+    void index_fixed() {fixed_by_mesh.clear();for(std::size_t i=0;i<fixed.size();++i) fixed_by_mesh[fixed[i].mesh->hash].push_back(i);}
+    void release_fixed(const auto& unwanted) {
+        std::vector<std::uint64_t> handles;for(const auto& i:fixed) if(unwanted(i)) handles.push_back(i.handle);
+        if(handles.empty()) return;
+        check(destroy_fixed(handles.data(),std::uint32_t(handles.size())),"DestroyRetainedInstances");
+        std::erase_if(fixed,unwanted);index_fixed();
+    }
+    // True when the placement is registered. One that moved is settled after the others have found theirs.
+    bool keep_fixed(const Instance& instance,const remixapi_InstanceInfo& info,std::uint64_t look,bool settle) {
+        Fixed* best=nullptr;double nearest=25;
+        if(const auto found=fixed_by_mesh.find(instance.mesh->hash);found!=fixed_by_mesh.end()) for(const auto index:found->second) {
+            auto& i=fixed[index];if(i.look!=look) continue;
+            if(std::memcmp(&i.place,&info.transform,sizeof i.place)==0) {i.last_seen=frame;return true;}
+            if(i.last_seen==frame) continue;
+            double apart=0;for(unsigned a=0;a<3;++a) {const double d=i.place.matrix[a][3]-info.transform.matrix[a][3];apart+=d*d;}
+            if(apart<nearest) {nearest=apart;best=&i;}
+        }
+        if(!settle) return false;
+        if(best) {
+            remixapi_RetainedInstanceUpdate change{};change.handle=best->handle;change.transform=info.transform;change.flags=REMIXAPI_RETAINED_UPDATE_TRANSFORM;
+            check(update_fixed(&change,1),"UpdateRetainedInstances");best->place=info.transform;best->last_seen=frame;return true;
+        }
+        Fixed made;made.look=look;made.last_seen=frame;made.mesh=instance.mesh;made.place=info.transform;
+        const auto code=create_fixed(&info,&made.handle);check(code,"CreateRetainedInstance");if(code!=REMIXAPI_ERROR_CODE_SUCCESS || !made.handle) return false;
+        fixed_by_mesh[made.mesh->hash].push_back(fixed.size());fixed.push_back(made);return true;
+    }
+    void finish_fixed() {
+        for(const auto& i:std::exchange(displaced,{})) submit(i,true);
+        if(fixed.empty()) return;
+        // The runtime keeps showing a replacement whose instance is hidden, so what the game stopped drawing goes.
+        release_fixed([&](const Fixed& i) {return i.last_seen!=frame;});
+        if(fixed.empty()) return;
+        check(draw_fixed(nullptr),"DrawRetainedInstances");
+    }
+
     // Frame ------------------------------------------------------------------
-    void submit(const Instance& instance) {
+    void submit(const Instance& instance,bool settle=false) {
         const auto& blend=instance.blend;
         remixapi_InstanceInfoBlendEXT state{};state.sType=REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BLEND_EXT;
         state.alphaTestEnabled=blend.test;state.alphaTestReferenceValue=blend.reference;state.alphaTestCompareOp=blend.test?blend.compare:7;
@@ -1671,7 +2179,14 @@ struct Remix::Impl {
         const auto world=mirrored(instance.world);
         for(unsigned i=0;i<3;++i) for(unsigned j=0;j<4;++j) info.transform.matrix[i][j]=float(world.m[i][j]);
         info.doubleSided=instance.two_sided;
-        check(api.DrawInstance(&info),"DrawInstance");
+        bool registered=false;
+        if(instance.mesh->key && !(info.categoryFlags&REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC) && replaced_meshes.contains(instance.mesh->key)) {
+            auto look=mix(mix(mix(info.categoryFlags,info.doubleSided),state.tFactor),instance.material);
+            for(const auto v:{state.alphaTestEnabled,std::uint32_t(state.alphaTestReferenceValue),state.alphaTestCompareOp,state.alphaBlendEnabled,state.srcColorBlendFactor,state.dstColorBlendFactor,state.textureColorOperation,state.textureColorArg2Source,state.textureAlphaArg2Source,state.isVertexColorBakedLighting}) look=mix(look,v);
+            registered=keep_fixed(instance,info,look,settle);
+            if(!registered && !settle) {displaced.push_back(instance);registered=true;}
+        }
+        if(!registered) check(api.DrawInstance(&info),"DrawInstance");
         instance.mesh->last_used=frame;
         for(const auto used:{instance.mesh->material,instance.material}) if(const auto found=materials.find(used);found!=materials.end()) {
             found->second.last_used=frame;
@@ -2009,7 +2524,7 @@ struct Remix::Impl {
         if(!api.CreateLight || !api.UpdateLightDefinition || !api.DestroyLight) return;
         const auto hour=current_hour();const bool dark=hour==Hour::night || hour==Hour::dusk;
         unsigned sent=0,lit=0;std::array<unsigned,8> kinds{};
-        auto everything=reported;gather_fixtures(eye,everything);
+        auto everything=own_lights.empty()?reported:own_lights;gather_fixtures(eye,everything);
         for(const auto& light:everything) {
             const auto known=shining.find(light.id);const bool lamp=light.kind==LightKind::lamp;
             const auto distance=length({light.position[0]-eye[0],light.position[1]-eye[1],light.position[2]-eye[2]});
@@ -2035,6 +2550,7 @@ struct Remix::Impl {
             case LightKind::beacon:candela=length({light.direction[0],light.direction[1],light.direction[2]})>.5?6000:900;radius=.08f;break;
             }
             if(!lamp && light.kind!=LightKind::fixture) candela*=options.vehicles/100.*vehicle_gain;
+            if(light.radius>0) radius=light.radius;
             candela*=light.level;
             if(candela<=0 && known==shining.end()) continue;
             // Display colours to light, at the stated strength whatever the hue.
@@ -2073,7 +2589,7 @@ struct Remix::Impl {
     // lamp, a little nearer. The ones drawn twice as high as wide stand for the
     // reflection on a wet road, which is traced here.
     unsigned dropped_glows=0;
-    bool wanted_glow(const std::array<Vector,4>& corner,const Vector& eye) {
+    bool wanted_glow(std::array<Vector,4>& corner,const Vector& eye) {
         Vector middle{},across{},up{};
         for(unsigned a=0;a<3;++a) {
             middle[a]=(corner[0][a]+corner[1][a]+corner[2][a]+corner[3][a])/4-eye[a];
@@ -2081,17 +2597,26 @@ struct Remix::Impl {
         }
         if(length(up)>length(across)*1.5) {++dropped_glows;return false;}
         const auto distance=length(middle);const auto ray=normalized(middle);
-        const SceneLight* owner=nullptr;double nearest=1;
+        const SceneLight* owner=nullptr;std::size_t place=0;double nearest=1;
         for(const auto& light:reported) for(const auto& bulb:light.bulbs) {
             const Vector to{bulb[0]-eye[0],bulb[1]-eye[1],bulb[2]-eye[2]};const auto along=dot(to,ray);
             if(along<distance-1 || along>distance*1.06+4) continue;
             const auto aside=std::sqrt(std::max(dot(to,to)-along*along,0.))/(.1+.004*along);
-            if(aside<nearest) {nearest=aside;owner=&light;}
+            if(aside<nearest) {nearest=aside;owner=&light;place=std::size_t(&bulb-light.bulbs.data());}
         }
         bool wanted=options.lamp_glows;
         if(owner) {
             const bool rear=owner->kind==LightKind::tail || owner->kind==LightKind::brake || owner->kind==LightKind::reverse;
-            wanted=options.car_glows==2 || (options.car_glows==1 && !(rear && glowing.contains(owner->id)));
+            wanted=options.car_glows==2 || (options.car_glows==1 && !(rear && (glowing.contains(owner->id) || moved_glows.contains(owner->id))));
+            if(const auto own=moved_glows.find(owner->id);wanted && own!=moved_glows.end() && !own->second.empty()) {
+                // On the GT-R the glow hangs at its own lamps. An indicator has one in front and one behind: the one that faces the eye.
+                const auto& lamps=own->second;auto n=place%lamps.size();
+                if(owner->kind==LightKind::indicator) {
+                    const auto reach=[&](const Vector& p) {return length({p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]});};
+                    n=0;for(std::size_t i=1;i<lamps.size();++i) if(reach(lamps[i])<reach(lamps[n])) n=i;
+                }
+                for(auto& c:corner) for(unsigned a=0;a<3;++a) c[a]+=lamps[n][a]-owner->bulbs[place][a];
+            }
         }
         dropped_glows+=!wanted;return wanted;
     }
@@ -2340,6 +2865,7 @@ struct Remix::Impl {
         // of it again while driving. A track needs a few tens of megabytes. When it ends,
         // its meshes go a few at a time.
         const bool known=race.track!=RemixRace::unknown;unsigned budget=256;
+        release_fixed([&](const Fixed& i) {return i.last_seen+300<frame;}); // Sooner than any mesh.
         for(auto i=meshes.begin();i!=meshes.end() && budget;) {
             const auto& mesh=i->second;const bool stays=known && mesh.lasting && mesh.track==race.track && meshes.size()<12000;
             if(mesh.last_used+(stays?36000:600)>=frame) {++i;continue;}
@@ -2424,6 +2950,7 @@ struct Remix::Impl {
     }
     bool present(const Image* overlay,bool allowed) {
         live_settings();
+        if(bodies) {bodies->choose(options.roadster,options.car_set,options.coupe);chosen_remakes=remakes();if(ready()) bodies->upload();bodies->clean(frame);}
         const auto began=Clock::now();bool traced=false;
         struct Finish {
             Impl& i;const Clock::time_point& began;const bool& traced;
@@ -2459,8 +2986,8 @@ struct Remix::Impl {
             if(!i.has_world) i.world=*camera*i.object;
             const std::pair key{i.mesh->hash,copies[i.mesh->hash]++};
             if(!is_car(i.kind)) {
-                if(near_matrix(i.world,identity,1e-3,.05)) i.world=identity;
-                else if(const auto old=previous_world.find(key);old!=previous_world.end() && near_matrix(i.world,old->second,4e-4,.008)) i.world=old->second;
+                if(near_matrix(i.world,identity,1e-3,.05)) {i.world=identity;i.still=true;}
+                else if(const auto old=previous_world.find(key);old!=previous_world.end() && near_matrix(i.world,old->second,4e-4,.008)) {i.world=old->second;i.still=true;}
             }
             current[key]=i.world;
             if(i.sky) continue;
@@ -2494,13 +3021,17 @@ struct Remix::Impl {
         parameters.fovYInDegrees=float(2*std::atan(1/lens[1])*180/std::numbers::pi);parameters.aspect=float(lens[1]/lens[0]);
         parameters.nearPlane=float(near_plane);parameters.farPlane=float(far_plane);
         remixapi_CameraInfo camera_info{};camera_info.sType=REMIXAPI_STRUCT_TYPE_CAMERA_INFO;camera_info.pNext=&parameters;camera_info.type=REMIXAPI_CAMERA_TYPE_WORLD;
+        find_cars();
         update_sun();update_weather();{const Timer timer(costs[cost_lights]);update_lights(position);}
         check(api.SetupCamera(&camera_info),"SetupCamera");
 
+        replace_cars();
         unsigned skies=0,drawn=0,kept=0;
         for(const auto& i:instances) {
             if(i.sky) {++skies;continue;}
+            if(i.replaced) {i.mesh->last_used=frame;++drawn;continue;}
             submit(i);++drawn;
+            if(options.export_assets && i.mesh->key && i.still) export_place(i); // Not a cone in flight.
             if(is_car(i.kind) || !(i.opaque || i.categories&REMIXAPI_INSTANCE_CATEGORY_BIT_DECAL_STATIC) || !(i.world.m==identity.m)) continue;
             retained[{i.mesh->hash,0}]={i,frame};
         }
@@ -2517,6 +3048,7 @@ struct Remix::Impl {
             if(!hidden || distance-mesh.radius>350 || item.last_seen+3600<frame || !meshes.contains(i->first.first)) {i=retained.erase(i);continue;}
             submit(item.instance);++kept;++i;
         }
+        finish_fixed();
         dropped_glows=0;draw_particles(*camera,lens);const auto billboards=draw_unprojected(*camera,lens);
         if(recording()) note(std::format("glows left out: {}",dropped_glows));
         if(const Timer timer(costs[cost_overlay]);overlay && !overlay->rgba.empty())
@@ -2550,6 +3082,7 @@ Remix::Remix(void* parent_window,const std::filesystem::path& folder):impl_(std:
         r.dump=std::filesystem::absolute(folder)/"diagnostics.log";std::error_code error;
         auto before=r.dump;before.replace_extension(".prev.log");std::filesystem::rename(r.dump,before,error);
     }
+    r.read_mod_lists();
     // The scene setup belongs to this game. An explicit user choice still wins.
     const auto config=std::filesystem::absolute(folder)/"burnout2.conf";
     if(!GetEnvironmentVariableW(L"DXVK_RTX_CONFIG_FILE",nullptr,0) && std::filesystem::is_regular_file(config)) {
@@ -2584,13 +3117,17 @@ Remix::Remix(void* parent_window,const std::filesystem::path& folder):impl_(std:
         throw std::runtime_error(std::format("RTX Remix could not create its device: {} ({}). A ray tracing graphics card and a current driver are required.",error_name(code),unsigned(code)));
     }
     if(const auto query=reinterpret_cast<PFN_remixapi_GetInstanceMaterialOverrideVersion>(GetProcAddress(r.library,"remixapi_GetInstanceMaterialOverrideVersion"))) r.override_ready=query()>=1;
-    r.log_path=std::filesystem::absolute("rtx-remix/logs/remix-dxvk.log");
+    r.bodies=std::make_unique<RemixCars>(r.api,std::filesystem::absolute(folder)/"cars",[&r](const std::string& text) {r.note(text);});
+    r.log_path=std::filesystem::absolute("rtx-remix/logs/remix-dxvk.log");r.find_replaced();
     r.note(std::format("started, api {}.{}.{}",r.version>>48,(r.version>>16)&0xFFFFFFFF,r.version&0xFFFF));
 }
 Remix::~Remix() {
     auto& r=*impl_;
+    r.write_census();
+    r.bodies.reset();
     if(r.api.Shutdown) {
         for(const auto& [id,light]:r.shining) r.api.DestroyLight(reinterpret_cast<remixapi_LightHandle>(id));
+        r.release_fixed([](const Fixed&) {return true;});
         for(const auto& [hash,mesh]:r.meshes) r.api.DestroyMesh(reinterpret_cast<remixapi_MeshHandle>(hash));
         for(const auto& [hash,material]:r.materials) r.api.DestroyMaterial(reinterpret_cast<remixapi_MaterialHandle>(hash));
         for(const auto& [hash,texture]:r.textures) r.api.DestroyTexture(reinterpret_cast<remixapi_TextureHandle>(hash));
@@ -2609,9 +3146,12 @@ void Remix::image_rectangle(int x,int y,int width,int height) {
 }
 void Remix::hide() {impl_->hide();}
 bool Remix::ready() const {return impl_->settled && impl_->warm_frames>=90;}
-void Remix::options(const RemixOptions& options) {impl_->options=options;}
+void Remix::options(const RemixOptions& options) {
+    if(impl_->options.export_assets && !options.export_assets) impl_->write_census();
+    impl_->options=options;
+}
 void Remix::race(const RemixRace& race) {
-    if(race.track!=impl_->race.track || race.weather!=impl_->race.weather) impl_->ambient={};
+    if(race.track!=impl_->race.track || race.weather!=impl_->race.weather) {impl_->ambient={};impl_->write_census();}
     impl_->race=race;
 }
 void Remix::lights(std::vector<SceneLight> lights) {impl_->reported=std::move(lights);}

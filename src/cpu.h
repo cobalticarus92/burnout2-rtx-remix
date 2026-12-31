@@ -117,6 +117,7 @@ struct Cpu {
     unsigned camera_fov = 100; // Percentage of the original vertical field of view.
     class ScriptEvents* script_events = nullptr;
     struct SceneLights* scene_lights = nullptr; // Car lights for the path tracer.
+    class ParadiseDrive* drive = nullptr; // Paradise-style handling and takedowns.
 };
 
 class NativeBoundary : public std::runtime_error {
@@ -168,6 +169,26 @@ void title_championship_result(Cpu&,Memory&,std::uint32_t progress);
 void title_race_result(Cpu&,Memory&,std::uint32_t stats);
 void title_race_finish(Cpu&,Memory&,std::uint32_t racer);
 void title_starting_boost(Cpu&,Memory&,std::uint32_t vehicle);
+void title_drive_begin(Cpu&,Memory&,std::uint32_t racer);
+void title_rival_pace(Cpu&,Memory&,std::uint32_t racer,bool rails);
+void title_drive_end(Cpu&,Memory&,std::uint32_t racer);
+std::uint32_t title_car_contact(Cpu&,Memory&,std::uint32_t first,std::uint32_t second,float impulse);
+void title_racer_crash(Cpu&,Memory&,std::uint32_t racer);
+bool title_wall_spares(Cpu&,Memory&,std::uint32_t body);
+bool title_traffic_check(Cpu&,Memory&,std::uint32_t racer,std::uint32_t traffic);
+bool title_traffic_touch(Cpu&,Memory&,std::uint32_t racer,std::uint32_t traffic);
+bool title_traffic_through(Cpu&,Memory&,std::uint32_t racer,std::uint32_t wreck);
+bool title_traffic_scrape(Cpu&,Memory&,std::uint32_t racer);
+bool title_traffic_wreck(Cpu&,Memory&,std::uint32_t racer,std::uint32_t wreck);
+void title_menu_build(Cpu&,Memory&,std::uint32_t object);
+void title_menu_recall(Cpu&,Memory&,std::uint32_t object);
+bool title_menu_scroll(Cpu&,Memory&,std::uint32_t column,bool down);
+void title_menu_pick(Cpu&,Memory&,std::uint32_t item);
+bool title_race_goes_on(Cpu&,Memory&);
+void title_replay_step(Cpu&,Memory&,std::uint32_t racer);
+bool title_replay_spares(Cpu&,Memory&,std::uint32_t racer);
+bool title_replay_holds(Cpu&,Memory&);
+bool title_no_record(Cpu&,Memory&,std::uint32_t site,std::uint32_t object);
 void title_burnout_chain(Cpu&,Memory&,std::uint32_t boost,std::uint32_t racer);
 void title_time_attack_lap(Cpu&,Memory&,std::uint32_t session,std::uint32_t time_bits);
 bool title_all_around(const Cpu&);

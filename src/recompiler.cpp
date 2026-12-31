@@ -109,7 +109,8 @@ constexpr MusicSite music_sites[]={
     {0x462DA,"8B0D48B34C00"},{0x46510,"6A00"},
     {0x4788F,"8BCE"},{0x46EDA,"6A06"},{0x47190,"DB81B0000000"},{0x47220,"56"},
     {0xC9333,"FF0D08C25700"},{0xCA348,"42",0xCA349},
-    {0x21066E,"8B00",0x210670}
+    {0x21066E,"8B00",0x210670},
+    {0x4383C,"8B7708"} // The main menu; title_menu_build below needs a page of memory.
 };
 constexpr std::pair<std::uint32_t,std::string_view> pause_row_sites[]={
     {0x46DDF,"83BE8800000005"},{0x46DFC,"C70305000000"},{0x46E04,"C7868800000004000000"},
@@ -561,6 +562,95 @@ public:
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(instruction.address==0xA6E04?"A1B03E4400":"5B")) throw std::runtime_error("Reflection pass signature changed");
             body << "    if(cpu.scene_lights) b2::title_reflecting(cpu," << (instruction.address==0xA6E04?"true":"false") << ");\n";
         }
+        if(instruction.address==0x7F90D || instruction.address==0x7F912) {
+            // The original tyre model of a human car, and the instruction after it.
+            const bool before=instruction.address==0x7F90D;
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(before?"E84E2AFEFF":"EB67")) throw std::runtime_error("Human car model signature changed");
+            const auto racer=read_reg(ZYDIS_REGISTER_ESI);
+            body << "    if(cpu.drive) b2::" << (before?"title_drive_begin":"title_drive_end") << "(cpu,memory," << racer << ");\n";
+        }
+        if(instruction.address==0x743A7 || instruction.address==0x71A6B) {
+            // A computer car has just worked out its steering and the speed it wants: with
+            // physics, and far from everybody, where it is only slid along the track.
+            const bool rails=instruction.address==0x71A6B;
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(rails?"8B4B08":"8B96900F0000")) throw std::runtime_error("Computer car pace signature changed");
+            const auto racer=read_reg(rails?ZYDIS_REGISTER_EBX:ZYDIS_REGISTER_ESI);
+            body << "    if(cpu.drive) b2::title_rival_pace(cpu,memory," << racer << "," << (rails?"true":"false") << ");\n";
+        }
+        if(instruction.address==0x61A77) {
+            // The test for a wall crash; 61AB3 is where it goes when there is none.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="D944245C") throw std::runtime_error("Wall crash signature changed");
+            const auto car=read_reg(ZYDIS_REGISTER_ESI);
+            body << "    if(cpu.drive && b2::title_wall_spares(cpu,memory," << car << ")) goto " << label(0x61AB3) << ";\n";
+        }
+        if(instruction.address==0x69CB5 || instruction.address==0x69C9F || instruction.address==0x6A2D1) {
+            // A racer meets traffic: about to crash into it, only scraping it, and
+            // about to crash into traffic that is a wreck already.
+            const bool scrape=instruction.address==0x69C9F,wreck=instruction.address==0x6A2D1;
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(scrape?"56":"6A01")) throw std::runtime_error("Traffic contact signature changed");
+            const auto racer=read_reg(wreck?ZYDIS_REGISTER_EDI:ZYDIS_REGISTER_EBX);
+            if(scrape) body << "    if(cpu.drive && b2::title_traffic_scrape(cpu,memory," << racer << ")) goto " << label(0x69CB5) << ";\n";
+            else {
+                const auto other=read_reg(ZYDIS_REGISTER_ESI);
+                body << "    if(cpu.drive && b2::title_traffic_" << (wreck?"wreck":"check") << "(cpu,memory," << racer << "," << other << ")) goto " << label(wreck?0x6A329:0x69CBE) << ";\n";
+            }
+        }
+        if(instruction.address==0x69C64 || instruction.address==0x6A21D) {
+            // Earlier still: a racer touches traffic, before the title has worked out what
+            // that does to the car, and touches wrecked traffic, before the two are pushed apart.
+            const bool wreck=instruction.address==0x6A21D;
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!=(wreck?"8B4F08":"8D4C2444")) throw std::runtime_error("Traffic touch signature changed");
+            const auto racer=read_reg(wreck?ZYDIS_REGISTER_EDI:ZYDIS_REGISTER_EBX),other=read_reg(ZYDIS_REGISTER_ESI);
+            body << "    if(cpu.drive && b2::title_traffic_" << (wreck?"through":"touch") << "(cpu,memory," << racer << "," << other << ")) goto " << label(wreck?0x6A329:0x69CBE) << ";\n";
+        }
+        std::string modes_menu;
+        if(instruction.address==0x4383C || instruction.address==0x43E0F || instruction.address==0x44237 || instruction.address==0x44295 || instruction.address==0x4455B || instruction.address==0x8BB08) {
+            // The main menu: its first column built, the row it was left on found, up and
+            // down at the ends of the list, a row picked. And the end of a lap.
+            constexpr std::pair<std::uint32_t,std::string_view> sites[]={{0x4383C,"8B7708"},{0x43E0F,"899FF8020000"},{0x44237,"3BCF"},{0x44295,"3BCA"},{0x4455B,"A3BCCA4C00"},{0x8BB08,"3BD3"}};
+            for(const auto& [address,bytes]:sites) if(address==instruction.address && hex_bytes(Bytes(instruction.bytes).first(ins.length))!=bytes) throw std::runtime_error("Main menu or lap signature changed");
+            switch(instruction.address) {
+            case 0x4383C:modes_menu=read_reg(ZYDIS_REGISTER_EDI);break;
+            case 0x43E0F:body << "    if(cpu.drive) b2::title_menu_recall(cpu,memory," << read_reg(ZYDIS_REGISTER_EDI) << ");\n";break;
+            case 0x44237:body << "    if(cpu.drive && b2::title_menu_scroll(cpu,memory," << read_reg(ZYDIS_REGISTER_EAX) << ",false)) goto " << label(0x4429A) << ";\n";break;
+            case 0x44295:body << "    if(cpu.drive && b2::title_menu_scroll(cpu,memory," << read_reg(ZYDIS_REGISTER_EAX) << ",true)) goto " << label(0x4429A) << ";\n";break;
+            case 0x4455B:body << "    if(cpu.drive) b2::title_menu_pick(cpu,memory," << read_reg(ZYDIS_REGISTER_EDI) << ");\n";break;
+            default:body << "    if(cpu.drive && b2::title_race_goes_on(cpu,memory)) goto " << label(0x8BB17) << ";\n";
+            }
+        }
+        if(instruction.address==0x86370) {
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="51") throw std::runtime_error("Crash start signature changed");
+            const auto racer=read_reg(ZYDIS_REGISTER_ECX);
+            // In a replay of ours nobody crashes who did not; 865A1 is the way out.
+            body << "    if(cpu.drive && b2::title_replay_spares(cpu,memory," << racer << ")) goto " << label(0x865A1) << ";\n";
+            body << "    if(cpu.drive) b2::title_racer_crash(cpu,memory," << racer << ");\n";
+        }
+        if(instruction.address==0x7F4E0) {
+            // A human car's step begins, before the buttons for it are kept or replayed.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="51") throw std::runtime_error("Human car step signature changed");
+            calls=restores=true;(void)read_reg(ZYDIS_REGISTER_ESP);
+            const auto racer=read_reg(ZYDIS_REGISTER_ECX);
+            body << "    if(cpu.drive) {commit(); b2::title_replay_step(cpu,memory," << racer << "); restore();}\n";
+        }
+        if(instruction.address==0x88C84) {
+            // The replay checks that the cars are where they were, and ends if not.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="741D") throw std::runtime_error("Replay check signature changed");
+            body << "    if(cpu.drive && b2::title_replay_holds(cpu,memory)) goto " << label(0x88CA3) << ";\n";
+        }
+        if(instruction.address==0x6AE0C) {
+            // Two racers have exchanged an impulse. A takedown crashes the victim
+            // through the original's own routine, as 6AE5C does for both cars.
+            if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="D98650080000") throw std::runtime_error("Racer contact signature changed");
+            calls=restores=true;
+            const auto frame=read_reg(ZYDIS_REGISTER_EBP),second=read_reg(ZYDIS_REGISTER_EBX);
+            (void)read_reg(ZYDIS_REGISTER_ECX);(void)read_reg(ZYDIS_REGISTER_ESP);
+            used.insert(1);dirty.insert(1);used.insert(4);dirty.insert(4);
+            body << "    if(cpu.drive) if(const auto victim=b2::title_car_contact(cpu,memory,memory.load<std::uint32_t>(" << frame << "+8U)," << second << ",std::bit_cast<float>(memory.load<std::uint32_t>(" << frame << "+12U)))) {\n"
+                    "        esp-=4U;ram.store<std::uint32_t>(esp,1U);ecx=victim;\n"
+                    "        esp-=4U;ram.store<std::uint32_t>(esp,0x0006AE0CU);commit();cpu.eip=0x00086370U;\n"
+                    "        guest_00086370(cpu,memory);if(cpu.eip!=0x0006AE0CU) throw std::runtime_error(\"Unexpected return from takedown crash\");\n"
+                    "        restore();\n    }\n";
+        }
         if(instruction.address==0x84260) {
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="C7473801000000") throw std::runtime_error("Race finish transition signature changed");
             // 84250 commits finished at racer+38. Observe its 0 -> 1 edge,
@@ -750,6 +840,7 @@ public:
             if(site.repeat_target) body << "const auto repeat_music=";
             body << "b2::title_music(cpu,memory," << constant(site.address) << "); restore();\n";
             if(site.repeat_target) body << "    if(repeat_music) goto " << label(site.repeat_target) << ";\n";
+            if(site.address==0x4383C) body << "    if(cpu.drive) b2::title_menu_build(cpu,memory," << modes_menu << ");\n";
         }
         if(instruction.address==0x90F68 || instruction.address==0x90F7E || instruction.address==0x90F9E || instruction.address==0x90FDC ||
            instruction.address==0x914BF || instruction.address==0x9158F || instruction.address==0x92149 || instruction.address==0x92182 || instruction.address==0xA7306) {
@@ -1441,6 +1532,7 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
     }
     if(function.instructions.contains(0x11036)) emitter.labels.insert(0x11144);
     if(function.instructions.contains(0x840FD)) emitter.labels.insert(0x84140);
+    if(function.instructions.contains(0x86370)) emitter.labels.insert(0x865A1);
     for(const auto& [address,bytes]:outline_operands) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
             throw std::runtime_error("Outline offset operand signature changed");
@@ -1544,6 +1636,18 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         }
         if(prefix!="558BEC51833D48BB2F0001") throw std::runtime_error("Race record signature changed");
         out << "    if(b2::title_track(cpu,memory,0x00018030U)) { cpu.eip=ram.load<std::uint32_t>(cpu.registers[b2::esp]); cpu.registers[b2::esp]+=8; return; }\n";
+    }
+    // Medals (12650), a player's totals (17070) and race records (18030, above) are not
+    // for our own modes.
+    if(function.entry==0x18030) out << "    if(b2::title_no_record(cpu,memory,0x00018030U,0U)) { cpu.eip=ram.load<std::uint32_t>(cpu.registers[b2::esp]); cpu.registers[b2::esp]+=8; return; }\n";
+    if(function.entry==0x12650 || function.entry==0x17070) {
+        const bool medal=function.entry==0x12650;std::string prefix;auto pc=function.entry;
+        while(prefix.size()<12 && function.instructions.contains(pc)) {
+            const auto& instruction=function.instructions.at(pc);
+            prefix+=hex_bytes(Bytes(instruction.bytes).first(instruction.decoded.length));pc+=instruction.decoded.length;
+        }
+        if(prefix!=(medal?"83EC0C535556":"A148BB2F0056")) throw std::runtime_error("Record keeping signature changed");
+        out << "    if(b2::title_no_record(cpu,memory," << constant(function.entry) << ",cpu.registers[b2::ecx])) { cpu.eip=ram.load<std::uint32_t>(cpu.registers[b2::esp]); cpu.registers[b2::esp]+=" << (medal?12:4) << "; return; }\n";
     }
     if(function.entry==0xB5100) {
         if(hex_bytes(Bytes(function.instructions.at(function.entry).bytes).first(3))!="83EC10")

@@ -101,6 +101,7 @@ void title_championship_result(Cpu& cpu,Memory& memory,std::uint32_t progress) {
     if(complete(21)) cpu.achievements->unlock(AchievementId::burnt_out);
 }
 void title_race_result(Cpu& cpu,Memory& memory,std::uint32_t stats) {
+    if(title_no_record(cpu,memory,0,0)) return; // Road Rage is no race.
     if(!observing(cpu,memory) || !player(memory,memory.load<std::uint32_t>(stats+0x634)) ||
        !memory.load<std::uint32_t>(stats+0x2C) || memory.load<std::uint32_t>(stats+0x30) || memory.load<std::uint32_t>(stats+0x34)!=1) return;
     switch(memory.load<std::uint32_t>(0x34AB58)) {
@@ -108,7 +109,7 @@ void title_race_result(Cpu& cpu,Memory& memory,std::uint32_t stats) {
     }
 }
 void title_race_finish(Cpu& cpu,Memory& memory,std::uint32_t racer) {
-    if(!cpu.script_events || memory.load<std::uint32_t>(0x2FFD74)) return;
+    if(!cpu.script_events || memory.load<std::uint32_t>(0x2FFD74) || title_no_record(cpu,memory,0,0)) return;
     const auto player=player_number(memory,racer);
     // The original store at 84260 follows this observation. Its finish flag
     // resets naturally for a new race, even when the racer address is reused.

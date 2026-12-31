@@ -1,6 +1,7 @@
 #include "presentation.h"
 #include "cpu.h"
 #include "file.h"
+#include "paradise_drive.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -87,6 +88,81 @@ void original(Cpu& cpu,Memory& memory,std::uint32_t entry,std::uint32_t argument
     const auto quantum=cpu.quantum_remaining;
     cpu=saved;cpu.quantum_remaining=quantum;
 }
+// The same for a routine that takes an object and several arguments.
+void original_call(Cpu& cpu,Memory& memory,std::uint32_t entry,std::uint32_t object,std::initializer_list<std::uint32_t> arguments) {
+    const auto saved=cpu;const auto stack=cpu.registers[esp]-0x1000;
+    memory.store(stack,entry);std::uint32_t at=stack;for(const auto argument:arguments) memory.store(at+=4,argument);
+    cpu.registers[esp]=stack;cpu.registers[ecx]=object;
+    invoke_native(cpu,memory,entry);
+    const auto quantum=cpu.quantum_remaining;cpu=saved;cpu.quantum_remaining=quantum;
+}
+// The title's own sparks, smoke and crash sound at a place in the world (A7FF0).
+void title_effect(Cpu& cpu,Memory& memory,const ParadiseDrive::Effect& effect) {
+    const auto body=memory.load<std::uint32_t>(effect.racer+8);if(!body || !memory.load<std::uint32_t>(0x34AB5C)) return;
+    const auto saved=cpu;const auto stack=cpu.registers[esp]-0x1000,place=stack+0x100,way=stack+0x110;
+    for(unsigned i=0;i<3;++i) {
+        memory.store(place+i*4,std::bit_cast<std::uint32_t>(effect.place[i]));memory.store(way+i*4,std::bit_cast<std::uint32_t>(effect.way[i]));
+    }
+    // Kind 3 is two cars meeting (6ADA3), kind B exhaust smoke (869CD).
+    const std::array<std::uint32_t,8> words{0xA7FF0,effect.kind,place,effect.kind==3?0U:way,0,effect.racer,0,std::bit_cast<std::uint32_t>(effect.strength)};
+    for(unsigned i=0;i<words.size();++i) memory.store(stack+i*4,words[i]);
+    cpu.registers[esp]=stack;cpu.registers[ecx]=0x3D8650;
+    invoke_native(cpu,memory,0xA7FF0);
+    const auto quantum=cpu.quantum_remaining;cpu=saved;cpu.quantum_remaining=quantum;
+}
+// One of the samples a race has loaded, through the title's own player for its display
+// sounds (CCED0: sample, loudness, pitch as a share of 22050 Hz), so its sound volume applies.
+void title_sample(Cpu& cpu,Memory& memory,const ParadiseDrive::Cue& cue) {
+    constexpr std::uint32_t sounds=0x443FA0;
+    // +11C is 2 while a race's sounds run; the display's +B0 is set once its samples are found.
+    if(memory.load<std::uint32_t>(sounds+0x11C)!=2) return;
+    const auto display=memory.load<std::uint32_t>(sounds+0x148),crash=memory.load<std::uint32_t>(sounds+0x13C);
+    if(!display || !crash || !memory.load<std::uint32_t>(display+0xB0)) return;
+    const auto place=std::uint32_t(cue.sample);
+    const auto sample=memory.load<std::uint32_t>((place&0x10000?crash:display)+(place&0xFFFF));if(!sample) return;
+    original_call(cpu,memory,0xCCED0,display,{sample,std::bit_cast<std::uint32_t>(cue.volume),std::bit_cast<std::uint32_t>(cue.pitch),0});
+}
+// The title's big race text, the one that says Burnout! and Final Lap: its font,
+// place, burning letters and fade. False where this mode has not put it up.
+bool title_message(Cpu& cpu,Memory& memory,unsigned player,std::string_view text) {
+    constexpr std::uint32_t hud=0x3D8570,buffers[]={0x30F6D8,0x30F8F8};
+    // 1AC60 and the other layouts set bit 6 or 7 as they place it for a player.
+    if(player>1 || text.empty() || !memory.load<std::uint32_t>(hud) || !(memory.load<std::uint32_t>(hud+8)&(0x40U<<player))) return false;
+    const auto widget=buffers[player];
+    if(memory.load<std::uint32_t>(hud+0x28+player*4)!=widget || memory.load<std::uint32_t>(widget)!=0x2B0800) return false;
+    // A new line of text needs a free place in the title's own pool.
+    if(!memory.load<std::uint32_t>(widget+0xC)) {
+        const auto list=memory.load<std::uint32_t>(memory.load<std::uint32_t>(hud)+0x3C);
+        const auto pool=list?memory.load<std::uint32_t>(list+memory.load<std::uint32_t>(widget+8)*16+4):0;
+        if(!pool || !memory.load<std::uint32_t>(pool+0x18)) return false;
+    }
+    // The letters are read every frame, so they need a place of their own. +44 is
+    // where each widget spells its Burnout count; the other player's is free
+    // unless there are two people.
+    const auto other=memory.load<std::uint32_t>(0x2FE374);
+    const bool two=other && memory.load<std::uint32_t>(other+0xCC4)==1;
+    const auto letters=buffers[two?player:1-player]+0x44;
+    text=text.substr(0,31);
+    for(std::uint32_t i=0;i<32;++i) memory.store<std::uint8_t>(letters+i,i<text.size()?std::uint8_t(text[i]):std::uint8_t{});
+    const auto kept=cpu.registers[ecx];cpu.registers[ecx]=widget;
+    original(cpu,memory,0x23210,letters,std::bit_cast<std::uint32_t>(2.f));cpu.registers[ecx]=kept;
+    // What 23580 then does for Burnout!: the burning letters, wiped in.
+    const auto node=memory.load<std::uint32_t>(widget+0xC);if(!node) return false;
+    memory.store<std::uint32_t>(node+0x48,0x22A60);
+    for(std::uint32_t i=0;i<16;i+=4) memory.store(node+0x10+i,memory.load<std::uint32_t>(0x3141FC+i));
+    memory.store<std::uint32_t>(node+0x34,0);memory.store(node+0x38,std::bit_cast<std::uint32_t>(1.f));
+    return true;
+}
+}
+// A person's car is about to take its step (7F4E0): in a race where everybody is gets kept,
+// in the replay everybody is put back there, and whoever crashed here crashes.
+void title_replay_step(Cpu& cpu,Memory& memory,std::uint32_t racer) {
+    auto& drive=*cpu.drive;if(racer!=memory.load<std::uint32_t>(0x2FE370)) return;
+    if(!memory.load<std::uint32_t>(0x2FFD74)) {drive.record(memory,memory.load<std::uint32_t>(0x2FFD6C));return;}
+    if(!drive.replaying(memory)) return;
+    drive.lead(memory);const auto crashed=drive.crash_now(memory);
+    for(const auto who:crashed) original_call(cpu,memory,0x86370,who,{0});
+    if(!crashed.empty()) drive.lead(memory); // With the time that crash really took.
 }
 void Presentation::reset() {
     for(auto& pose:poses_) pose.address=0;
@@ -120,7 +196,7 @@ void Presentation::frame(Cpu& cpu,std::uint32_t address,bool destroy) {
     if(!available) throw NativeBoundary(0xE90D0,"presentation frame capacity exceeded");
     *available={address,timing->step};
 }
-void Presentation::camera(Cpu& cpu,std::uint32_t wrapper,unsigned controller) {
+void Presentation::camera(Cpu& cpu,std::uint32_t wrapper,unsigned controller,Memory* memory,std::uint32_t racer) {
     const auto& timing=*cpu.game_timing;
     if(!wrapper || drawing_ || !timing.started || !timing.update || timing.loading) return;
     auto found=std::ranges::find(cameras_,wrapper,&Camera::wrapper);
@@ -130,7 +206,47 @@ void Presentation::camera(Cpu& cpu,std::uint32_t wrapper,unsigned controller) {
         *found={};found->wrapper=wrapper;
     }
     found->cut|=found->controller!=controller;found->controller=controller;
-    found->touched=timing.step;
+    found->touched=timing.step;found->racer=racer;
+    if(memory && racer && cpu.drive) {
+        HostFloatingScope floating(cpu.floating);
+        cpu.drive->mode_step(*memory,racer);
+        // Traffic caught in a Crashbreaker: wrecked and scored as if your car had hit
+        // it (69CED to 69D1F), as long as the title has bodies and places left.
+        for(const auto& [by,traffic]:std::exchange(cpu.drive->caught,{})) {
+            const auto body=memory->load<std::uint32_t>(by+8);
+            if(!body || memory->load<std::uint32_t>(traffic+0x1A0) || memory->load<std::uint32_t>(0x2FE370+0x128)>=28 || memory->load<std::uint32_t>(by+0xC+0x3F0)>=30) continue;
+            original_call(cpu,*memory,0x9E760,traffic,{memory->load<std::uint32_t>(body+0x1D4),memory->load<std::uint32_t>(body+0x1E0)});
+            if(memory->load<std::uint32_t>(traffic+0x1A0)) original_call(cpu,*memory,0x8A4D0,by+0xC,{body,traffic,memory->load<std::uint32_t>(traffic+0x190)});
+        }
+        if(!cpu.drive->exploding.empty()) cpu.drive->blow(*memory);
+        // Road Rage is over: the title's own finish.
+        if(std::exchange(cpu.drive->finish_race,false) && !memory->load<std::uint32_t>(racer+0x38) && !memory->load<std::uint32_t>(racer+0x3C)) original_call(cpu,*memory,0x84250,racer,{});
+        cpu.drive->step_camera(*memory,wrapper,racer,timing.step);
+        // Takedowns: the title's own crash routine (86370), unless the car is
+        // already crashed or still protected after its last one (+E58).
+        auto wrecks=std::move(cpu.drive->wrecks);cpu.drive->wrecks.clear();
+        for(const auto victim:wrecks) {
+            const auto body=memory->load<std::uint32_t>(victim+8);
+            if(!body || memory->load<std::uint32_t>(victim+0xCD0) || std::bit_cast<float>(memory->load<std::uint32_t>(body+0xE58))>0) continue;
+            const auto kept=cpu.registers[ecx];cpu.registers[ecx]=victim;
+            original(cpu,*memory,0x86370,1);cpu.registers[ecx]=kept;
+        }
+        // Traffic you knocked aside, once far away: what 81DF0 does for each wreck
+        // when a crash ends.
+        for(const auto wreck:std::exchange(cpu.drive->cleared,{})) {
+            const auto traffic=memory->load<std::uint32_t>(wreck+0xD30);
+            if(!traffic || !memory->load<std::uint32_t>(wreck+0xE00) || memory->load<std::uint32_t>(traffic+0x1A0)!=wreck ||
+               memory->load<std::uint32_t>(traffic+0x198) || memory->load<std::uint32_t>(traffic+0x19C)) continue;
+            const auto kept=cpu.registers[ecx];memory->store<std::uint32_t>(traffic+0x1A0,0);
+            cpu.registers[ecx]=traffic;original(cpu,*memory,0x9E0E0);
+            cpu.registers[ecx]=0x2FE370;original(cpu,*memory,0x81D40,wreck);cpu.registers[ecx]=kept;
+        }
+        for(const auto& effect:std::exchange(cpu.drive->effects,{})) title_effect(cpu,*memory,effect);
+        // Once a step, whoever's camera it is.
+        if(racer==memory->load<std::uint32_t>(0x2FE370)) for(const auto& cue:cpu.drive->due_cues(1/60.f)) title_sample(cpu,*memory,cue);
+        for(auto& message:std::exchange(cpu.drive->messages,{}))
+            if(!title_message(cpu,*memory,message.player,message.text) && cpu.drive->notes.size()<8) cpu.drive->notes.push_back(std::move(message.text));
+    }
 }
 void Presentation::camera_cut(Cpu& cpu,std::uint32_t wrapper) {
     if(drawing_ || !cpu.game_timing->update) return;
@@ -161,8 +277,10 @@ void Presentation::cameras(Cpu& cpu,Memory& memory) {
             mode=record?memory.load<std::uint32_t>(record+0x10):memory.load<std::uint32_t>(camera.wrapper+0x4A0);
         }
         const auto projection=memory.load<std::uint32_t>(address+0x14);
-        const bool cut=camera.cut || address!=camera.address || frame!=camera.frame || mode!=camera.mode || projection!=camera.projection || camera.step+1<timing.step;
-        camera.cut=false;
+        const auto* shot=camera.controller<=1 && camera.racer && cpu.drive && projection==1?cpu.drive->shot(camera.racer):nullptr;
+        if(camera.controller==1 && shot) mode=0x1000; // Its own changes of view are not on screen.
+        const bool cut=camera.cut || (shot?shot->cut && camera.step!=timing.step:camera.replaced) || (shot && !camera.replaced) || address!=camera.address || frame!=camera.frame || mode!=camera.mode || projection!=camera.projection || camera.step+1<timing.step;
+        camera.cut=false;camera.replaced=shot!=nullptr;
         if(cut) {
             forget(frame+0x10);camera.paired=false;
             // Projected HUD labels must not slide across an intentional cut.
@@ -170,9 +288,26 @@ void Presentation::cameras(Cpu& cpu,Memory& memory) {
         }
         std::array<float,3> current{};
         unsigned i=0;for(const auto offset:{0x68U,0x6CU,0x80U}) current[i++]=std::bit_cast<float>(memory.load<std::uint32_t>(address+offset));
+        camera.original=current;
+        if(shot && frame) {
+            // Same handedness and matrix flags as the original pose. The pose
+            // history then samples ours, and end() puts the original back.
+            std::memcpy(camera.pose.data(),memory.access(frame+0x10,64),64);camera.posed=true;
+            std::array<float,16> pose;std::memcpy(pose.data(),camera.pose.data(),64);
+            const auto &a=shot->ahead,&u=shot->up;
+            std::array<float,3> side{u[1]*a[2]-u[2]*a[1],u[2]*a[0]-u[0]*a[2],u[0]*a[1]-u[1]*a[0]};
+            const float handed=(pose[5]*pose[10]-pose[6]*pose[9])*pose[0]+(pose[6]*pose[8]-pose[4]*pose[10])*pose[1]+(pose[4]*pose[9]-pose[5]*pose[8])*pose[2];
+            for(i=0;i<3;++i) {pose[i]=handed<0?-side[i]:side[i];pose[4+i]=u[i];pose[8+i]=a[i];pose[12+i]=shot->eye[i];}
+            pose[3]=std::bit_cast<float>(camera.pose[3]&~0x20000U);
+            std::memcpy(memory.access(frame+0x10,64),pose.data(),64);
+            // Paradise's angle is the width of a 16:9 picture. Keep its height
+            // on every screen shape; the original already chose the aspect.
+            if(current[0]>0 && current[1]>0) {const float height=shot->width*9/16;current[0]*=height/current[1];current[1]=height;}
+        }
         if(!cut && camera.step!=timing.step) {camera.previous=camera.current;camera.paired=true;}
         camera.address=address;camera.frame=frame;camera.mode=mode;camera.projection=projection;camera.step=timing.step;camera.current=current;
         if(!timing.render) continue;
+        if(camera.posed) {syncing_=true;original(cpu,memory,0xE90D0,frame);syncing_=false;}
         const bool interpolate=camera.paired && current!=camera.previous;
         const bool adjust_fov=cpu.camera_fov!=100 && projection==1 && current[0]>0 && current[1]>0 &&
             std::isfinite(current[0]) && std::isfinite(current[1]);
@@ -189,7 +324,7 @@ void Presentation::cameras(Cpu& cpu,Memory& memory) {
             current[0]*=height/current[1];current[1]=height;
         }
         camera.rendered=current;camera.rendered_valid=true;
-        if(!interpolate && !adjust_fov) continue;
+        if(!interpolate && !adjust_fov && !camera.posed) continue;
         // View width, height and near clipping change together in A04A0.
         // Rebuild projection through the original setter, at the same fraction
         // as the pose, then restore all three before the next simulation step.
@@ -252,6 +387,39 @@ void Presentation::car(Cpu& cpu,Memory& memory,std::uint32_t car) {
     if(parts>8 || wheels>4) throw NativeBoundary(0x85AC0,"unsupported vehicle pose layout");
     for(unsigned i=0;i<parts;++i) matrix(cpu,memory,model+0xEC0+i*64,car);
     for(unsigned i=0;i<wheels;++i) matrix(cpu,memory,memory.load<std::uint32_t>(body+0xBB8+i*4),car);
+    if(cpu.drive && cpu.game_timing->render && !memory.load<std::uint32_t>(car+0xCD0)) look(cpu,memory,car,body,wheels);
+}
+// The title tilts a car's body over its wheels as it draws (FD8 about the nose,
+// FD4 about the side, in degrees). Add our rocking there and turn the front
+// wheels. Both are put back before the next game step.
+void Presentation::look(Cpu& cpu,Memory& memory,std::uint32_t car,std::uint32_t body,unsigned wheels) {
+    if(look_count_>=looks_.size()) return;
+    const auto scene=memory.load<std::uint32_t>(0x34AB5C);
+    const bool paused=scene && memory.load<std::uint32_t>(scene+8);
+    const auto shown=cpu.drive->look(car,cpu.game_timing->step,ui_fraction_,paused);
+    if(!shown) return;
+    auto& saved=looks_[look_count_++];saved={};saved.body=body;
+    const std::array<float,2> tilt{shown->pitch,shown->roll};
+    for(unsigned i=0;i<2;++i) {
+        saved.tilt[i]=memory.load<std::uint32_t>(body+0xFD4+i*4);
+        memory.store(body+0xFD4+i*4,std::bit_cast<std::uint32_t>(std::bit_cast<float>(saved.tilt[i])+tilt[i]*180/std::numbers::pi_v<float>));
+    }
+    for(unsigned i=0;shown->wheels && i<2 && i<wheels;++i) {
+        // 8BC is 2 once a wheel has come off; it is then posed in the world.
+        const auto address=memory.load<std::uint32_t>(body+0xBB8+i*4);
+        if(!address || memory.load<std::uint32_t>(body+0x8BC+i*0x84)==2) continue;
+        Matrix pose;std::memcpy(pose.data(),memory.access(address,64),64);
+        // The first row is the axle, mirrored on one side of the car.
+        const float mirror=pose[0]<0?-1.f:1.f,now=std::atan2(pose[2]*mirror,pose[0]*mirror);
+        const float turn=shown->wheel-now,c=std::cos(turn),s=std::sin(turn);
+        if(!std::isfinite(turn)) continue;
+        saved.wheels[i]=address;std::memcpy(saved.poses[i].data(),pose.data(),64);
+        for(unsigned row=0;row<3;++row) {
+            const float x=pose[row*4],z=pose[row*4+2];
+            pose[row*4]=x*c-z*s;pose[row*4+2]=x*s+z*c;
+        }
+        std::memcpy(memory.access(address,64),pose.data(),64);
+    }
 }
 void Presentation::begin(Cpu& cpu,Memory& memory) {
     auto& timing=*cpu.game_timing;
@@ -280,6 +448,7 @@ void Presentation::begin(Cpu& cpu,Memory& memory) {
         for(auto& camera:cameras_) if(camera.wrapper && camera.touched+1>=timing.step) camera.touched=timing.step;
         for(auto& frame:frames_) if(frame.address && frame.touched+1>=timing.step) frame.touched=timing.step;
     }
+    if(cpu.drive) cpu.drive->watch(memory,timing.step);
     cameras(cpu,memory);
     for(auto& frame:frames_) if(frame.address && frame.touched+1>=timing.step) {
         frame.applied=matrix(cpu,memory,frame.address+0x10,frame.address);
@@ -288,6 +457,10 @@ void Presentation::begin(Cpu& cpu,Memory& memory) {
         }
     }
     if(!timing.loading) for(unsigned i=0;i<4;++i) car(cpu,memory,memory.load<std::uint32_t>(0x2FE370+i*4));
+    // The flames hang on the cars exactly where this frame draws them.
+    if(cpu.drive && timing.render) cpu.drive->fade_display(memory,scene && memory.load<std::uint32_t>(scene+8)?0.f:std::clamp(timing.render_delta,0.f,.1f));
+    if(cpu.drive && timing.render) cpu.drive->lines_drawn=false;
+    if(cpu.drive && timing.render) cpu.drive->burn(memory,scene && memory.load<std::uint32_t>(scene+8)?0.f:std::clamp(timing.render_delta,0.f,.1f));
     if(!timing.loading) {
         // BAF50 caches the race clock for fxspark. BB0D0 evaluates both ends
         // of each spark from that time, its birth time and original velocity.
@@ -311,12 +484,20 @@ void Presentation::end(Cpu& cpu,Memory& memory) {
     restore_shadows(memory);
     if(ghost_position_) {std::memcpy(memory.access(ghost_position_,12),ghost_original_.data(),12);ghost_position_=0;}
     if(sparks_.applied) {memory.store(0x3DB098,std::bit_cast<std::uint32_t>(sparks_.current));sparks_.applied=false;}
+    while(look_count_) {
+        const auto& saved=looks_[--look_count_];
+        for(unsigned i=0;i<2;++i) {
+            memory.store(saved.body+0xFD4+i*4,saved.tilt[i]);
+            if(saved.wheels[i]) std::memcpy(memory.access(saved.wheels[i],64),saved.poses[i].data(),64);
+        }
+    }
     for(unsigned i=0;i<applied_count_;++i) {
         auto& pose=poses_[applied_[i]];
         if(!pose.applied) continue;
         std::memcpy(memory.access(pose.address,64),pose.current.data(),64);pose.applied=false;
     }
     applied_count_=0;
+    for(auto& camera:cameras_) if(camera.posed) std::memcpy(memory.access(camera.frame+0x10,64),camera.pose.data(),64);
     for(auto& preview:previews_) if(preview.applied) {
         std::memcpy(memory.access(preview.address,24),preview.current.data(),24);preview.applied=false;
     }
@@ -325,13 +506,14 @@ void Presentation::end(Cpu& cpu,Memory& memory) {
         syncing_=true;
         for(auto& camera:cameras_) if(camera.applied) {
             for(unsigned i=0;i<2;++i) {
-                memory.store<std::uint32_t>(camera.address+0x68+i*4,std::bit_cast<std::uint32_t>(camera.current[i]));
-                memory.store<std::uint32_t>(camera.address+0x70+i*4,std::bit_cast<std::uint32_t>(1.f/camera.current[i]));
+                memory.store<std::uint32_t>(camera.address+0x68+i*4,std::bit_cast<std::uint32_t>(camera.original[i]));
+                memory.store<std::uint32_t>(camera.address+0x70+i*4,std::bit_cast<std::uint32_t>(1.f/camera.original[i]));
             }
-            original(cpu,memory,0xE8490,camera.address,std::bit_cast<std::uint32_t>(camera.current[2]));
+            original(cpu,memory,0xE8490,camera.address,std::bit_cast<std::uint32_t>(camera.original[2]));
             memory.store(camera.wrapper+0x210,std::bit_cast<std::uint32_t>(camera.view_scale));
             camera.applied=false;synchronized=true;
         }
+        for(auto& camera:cameras_) if(camera.posed) {original(cpu,memory,0xE90D0,camera.frame);synchronized=true;}
         for(auto& frame:frames_) if(frame.applied) {
             original(cpu,memory,0xE90D0,frame.address);frame.applied=false;synchronized=true;
         }
@@ -339,6 +521,7 @@ void Presentation::end(Cpu& cpu,Memory& memory) {
         // observe them. The original scene synchronization has no draw calls.
         if(synchronized) original(cpu,memory,0xF2620);syncing_=false;
     }
+    for(auto& camera:cameras_) camera.posed=false;
     drawing_=false;
 }
 void Presentation::traffic(Cpu& cpu,Memory& memory,std::uint32_t manager) {
@@ -527,8 +710,132 @@ void Presentation::ui(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t p
     std::memcpy(output,current.data(),32);
     if(blur) std::memcpy(blur,&current[8],4); // C1309 restores this after the callback.
 }
+namespace {
+// Spare boost bars make the title's own bar (1DDC0) longer. It is drawn once, at
+// its new length and with everything you have in one fill, in place of the title's.
+bool longer_boost_bar(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {
+    std::uint32_t racer=0;
+    for(const auto widget:{0x30F784U,0x30F9A4U}) if(memory.load<std::uint32_t>(widget+0xC)==node+8) {
+        const auto slot=memory.load<std::uint32_t>(widget+4);
+        if(slot<2) racer=memory.load<std::uint32_t>(0x2FE370+slot*4);
+    }
+    std::array<float,3> full{};
+    const auto pieces=cpu.drive->bar_pieces(racer,full);if(!pieces) return false;
+    std::array<std::uint32_t,8> place{},look{};
+    for(unsigned i=0;i<8;++i) {place[i]=memory.load<std::uint32_t>(parameters+i*4);look[i]=memory.load<std::uint32_t>(node+0x28+i*4);}
+    // What C1306 does to the title's own next: the widescreen correction.
+    const auto fit=cpu.hud_layout?cpu.hud_layout->transform(memory.load<std::uint32_t>(node+0x4C)):std::array<float,2>{1,0};
+    const float left=std::bit_cast<float>(place[0])*fit[0]+fit[1],wide=std::bit_cast<float>(place[2])*fit[0];
+    const float own=std::bit_cast<float>(look[0]),coming=std::bit_cast<float>(look[4]);
+    if(!std::isfinite(left) || !(wide>1 && wide<2000) || !(std::bit_cast<float>(place[7])>0) || !std::isfinite(own)) return false;
+    const auto put=[](std::uint32_t& to,float value) {to=std::bit_cast<std::uint32_t>(value);};
+    put(place[0],left);put(place[2],wide*(1+ParadiseDrive::bar_step*float(pieces)));
+    put(place[7],std::bit_cast<float>(place[7])*cpu.drive->display); // Comes and goes with the rest.
+    float held=std::clamp(own,0.f,1.f);for(unsigned i=0;i<pieces;++i) held+=full[i];
+    const float bars=float(1+pieces);
+    // Rounding must not keep a full bar from being drawn as full.
+    put(look[0],held>bars-.005f?1.f:held/bars);
+    if(coming>=0) put(look[4],std::min(coming,1.f)/bars); // Earned while boosting; below zero is none.
+    const auto store=cpu.registers[esp]-0x1000+0x100;
+    for(unsigned n=0;n<8;++n) {memory.store(store+n*4,place[n]);memory.store(store+0x20+n*4,look[n]);}
+    original(cpu,memory,0x1DDC0,store,store+0x20);
+    return true;
+}
+}
+namespace {
+// How wide the title's font 317900 sets a text for each unit of its height (BF590).
+float text_measure(const Memory& memory,std::uint32_t font,std::string_view text) {
+    const auto glyphs=memory.load<std::uint32_t>(font+0x1198);if(!glyphs || text.empty()) return 0;
+    const auto value=[&](std::uint32_t at) {return std::bit_cast<float>(memory.load<std::uint32_t>(at));};
+    float wide=0;for(std::size_t i=0;i<text.size();++i) {
+        const auto glyph=glyphs+std::uint32_t(std::uint8_t(text[i]))*20;wide+=value(glyph+8);
+        wide+=i?value(glyph+0xC):text.size()>1?value(glyph+0x10):0;
+    }
+    return wide*value(font+0x1194);
+}
+void draw_text(Cpu& cpu,Memory& memory,std::uint32_t font,std::uint32_t text,float measure,const std::array<float,8>& place) {
+    const float wide=place[2],high=place[3];if(!(wide>0) || !(high>0) || !(measure>0)) return;
+    const std::array<std::uint32_t,8> look{font,text,std::bit_cast<std::uint32_t>(1/measure),std::bit_cast<std::uint32_t>(1.2f/wide),std::bit_cast<std::uint32_t>(1.2f/high)};
+    const auto store=cpu.registers[esp]-0x1000+0x100;
+    for(unsigned n=0;n<8;++n) {memory.store(store+n*4,std::bit_cast<std::uint32_t>(place[n]));memory.store(store+0x20+n*4,look[n]);}
+    original(cpu,memory,0xBFE70,store,store+0x20);
+}
+// Road Rage and Crashbreaker speak through the title's own font, before the first
+// piece of the race display each frame.
+void mode_lines(Cpu& cpu,Memory& memory) {
+    constexpr std::uint32_t font=0x317900,room=48;auto& drive=*cpu.drive;if(!drive.storage) return;
+    auto* layout=cpu.hud_layout;const float kept=layout?layout->draw_scale:1;const bool fits=layout && layout->enabled;
+    std::uint32_t text=drive.storage+0x100;
+    for(const auto& line:drive.lines(memory)) {
+        if(text+room>drive.storage+0x1000) break;
+        const auto words=std::string_view(line.text).substr(0,room-1);
+        for(std::uint32_t i=0;i<room;++i) memory.store<std::uint8_t>(text+i,i<words.size()?std::uint8_t(words[i]):std::uint8_t{});
+        const float measure=text_measure(memory,font,words),wide=measure*line.size;
+        if(std::isfinite(wide) && wide>0 && wide<900) {
+            // The widescreen correction, about the edge or middle this line belongs to.
+            const float scale=fits?layout->scale:1,shift=fits?(layout->root_x+line.x*layout->root_scale)*(1-scale):0;
+            const float left=line.x-(line.side<0?0:line.side>0?wide:wide*.5f);
+            if(layout) layout->draw_scale=scale;
+            draw_text(cpu,memory,font,text,measure,{left*scale+shift,line.y,wide*scale,line.size,line.colour[0],line.colour[1],line.colour[2],255*drive.display});
+        }
+        text+=room;
+    }
+    if(layout) layout->draw_scale=kept;
+}
+// Our rows can make the main menu longer than it shows: dots where there is more.
+void menu_dots(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {
+    const auto& menu=cpu.drive->menu;constexpr std::uint32_t widget=0x3287A8;
+    if(memory.load<std::uint32_t>(widget+0xC)!=menu.column) return;
+    for(const bool below:{false,true}) {
+        const unsigned row=below?6:0;
+        if((below?menu.first+7>=menu.all.size():!menu.first) || memory.load<std::uint32_t>(widget+0x4C+row*4)!=node+8 ||
+           memory.load<std::uint32_t>(node+0x2C)!=menu.all[menu.first+row].text) continue;
+        std::array<float,8> place;for(unsigned i=0;i<8;++i) place[i]=std::bit_cast<float>(memory.load<std::uint32_t>(parameters+i*4));
+        const auto fit=cpu.hud_layout?cpu.hud_layout->transform(memory.load<std::uint32_t>(node+0x4C)):std::array<float,2>{1,0};
+        const auto font=memory.load<std::uint32_t>(node+0x28),text=cpu.drive->storage+0x80;const float measure=text_measure(memory,font,"...");
+        const float middle=(place[0]+place[2]*.5f)*fit[0]+fit[1],wide=place[3]*measure*fit[0];
+        if(!std::isfinite(middle) || !(wide>0 && wide<400)) continue;
+        place[0]=middle-wide*.5f;place[2]=wide;place[1]+=place[3]*(below?.7f:-.75f);
+        draw_text(cpu,memory,font,text,measure,place);
+    }
+}
+}
 void title_ui(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {
     if(cpu.presentation && cpu.game_timing) cpu.presentation->ui(cpu,memory,node,parameters);
+    if(parameters && cpu.drive && cpu.drive->menu.all.size()>7 && cpu.drive->storage) {HostFloatingScope floating(cpu.floating);menu_dots(cpu,memory,node,parameters);}
+    if(parameters && cpu.drive && (cpu.drive->special(memory) || cpu.drive->talking(memory))) {
+        const auto hud=memory.load<std::uint32_t>(0x3D8570);
+        const auto list=hud?memory.load<std::uint32_t>(hud+0x3C):0,slot=memory.load<std::uint32_t>(node+0x4C);
+        if(list && slot>=list && slot-list<memory.load<std::uint32_t>(hud+0x40)*16) {
+            if(!cpu.drive->lines_drawn && cpu.drive->display>0) {HostFloatingScope floating(cpu.floating);cpu.drive->lines_drawn=true;mode_lines(cpu,memory);}
+            // Road Rage has no laps, places, lap times or score to show, and its own clock.
+            if(cpu.drive->raging(memory)) {
+                const auto drawn=memory.load<std::uint32_t>(node+0x50);bool away=drawn==0x205B0 || drawn==0x23B70;
+                for(const auto held:{0x30F6A4U+0x14,0x30F6A4U+0x18,0x30F684U+0xC,0x30F684U+0x10,0x30F684U+0x14,0x30F64CU+0xC,0x30F64CU+0x10}) away|=memory.load<std::uint32_t>(held)==node+8;
+                if(away) {HostFloatingScope floating(cpu.floating);memory.store(parameters+4,std::bit_cast<std::uint32_t>(std::bit_cast<float>(memory.load<std::uint32_t>(parameters+4))+4000));}
+            }
+        }
+    }
+    if(parameters && cpu.drive && cpu.drive->takedowns && cpu.drive->display>0 && memory.load<std::uint32_t>(node+0x50)==0x1DDC0) {
+        HostFloatingScope floating(cpu.floating);
+        // The title's own goes off the screen; it works its place out afresh every time.
+        if(longer_boost_bar(cpu,memory,node,parameters))
+            memory.store(parameters+4,std::bit_cast<std::uint32_t>(std::bit_cast<float>(memory.load<std::uint32_t>(parameters+4))+4000));
+    }
+    // A takedown clears the race display, all but the line of text naming it. Only
+    // this draw is changed: C1210 works these numbers out afresh every time.
+    if(!parameters || !cpu.drive || cpu.drive->display>=1) return;
+    const auto ram=memory.primary();
+    const auto manager=ram.load<std::uint32_t>(0x3D8570);if(!manager) return;
+    const auto list=ram.load<std::uint32_t>(manager+0x3C),place=ram.load<std::uint32_t>(node+0x4C)-list;
+    if(place>=ram.load<std::uint32_t>(manager+0x40)*16 || place==ram.load<std::uint32_t>(ParadiseDrive::text_widget+8)*16) return;
+    auto* output=ram.access(parameters,32);
+    // As in ui(): the guest's x87 values are live, so SSE only.
+    const auto mxcsr=_mm_getcsr();_mm_setcsr(0x1F80);
+    std::array<float,8> values{};std::memcpy(values.data(),output,32);
+    values[7]*=cpu.drive->display;
+    if(cpu.drive->display<=0) values[1]+=4000; // Some gauges ignore the fade; off the screen with them.
+    std::memcpy(output,values.data(),32);_mm_setcsr(mxcsr);
 }
 void Presentation::capture_ui(std::ostream& output,const Memory& memory,std::uint64_t step) const {
     output<<'[';bool first=true;
@@ -575,7 +882,13 @@ void title_presentation(Cpu& cpu,Memory& memory,std::uint32_t site,std::uint32_t
     case 0:cpu.presentation->reset();return;
     case 0xE90D0:cpu.presentation->frame(cpu,object);return;
     case 0xE9040:case 0xE8F60:cpu.presentation->frame(cpu,object,true);return;
-    case 0xADCA0:case 0xA6130:cpu.presentation->camera(cpu,object,site==0xA6130);return;
+    case 0xADCA0:cpu.presentation->camera(cpu,object,0,&memory,memory.load<std::uint32_t>(cpu.registers[esp]+4));return;
+    // The title films a crash with this one instead of ADCA0: same car, same wrapper.
+    // A replay keeps its own view, and nothing of the race runs in it.
+    case 0xA6130: {
+        const bool race=memory.load<std::uint32_t>(0x2FFD74)==0;
+        cpu.presentation->camera(cpu,object,1,race?&memory:nullptr,race?memory.load<std::uint32_t>(cpu.registers[esp]+4):0);return;
+    }
     case 0xB58C0:cpu.presentation->camera(cpu,object,2);return;
     case 0xA9790:cpu.presentation->camera_cut(cpu,object-8);return;
     case 0x826E7:cpu.presentation->shadow_source(memory,object,memory.load<std::uint32_t>(cpu.registers[ebx]));return;

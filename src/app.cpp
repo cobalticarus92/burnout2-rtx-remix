@@ -1,4 +1,5 @@
 #include "app.h"
+#include "paradise_drive.h"
 #include "input.h"
 #include "file.h"
 #include "xbox.h"
@@ -104,13 +105,17 @@ struct Preferences {
     int refresh_rate=60,volume=100,resolution_scale=1,antialiasing=0,anisotropy=0;
     int ambient_occlusion=0,ambient_occlusion_strength=35;
     bool rtx_remix=false;
-    int rtx_weather=0,rtx_time=0,rtx_fog=100,rtx_night=3,rtx_lamps=100,rtx_vehicles=100,rtx_exposure=0,rtx_car_glows=1,rtx_paint=0,rtx_coat=100,rtx_glow_size=50;
+    int rtx_weather=0,rtx_time=0,rtx_fog=100,rtx_night=3,rtx_lamps=100,rtx_vehicles=100,rtx_exposure=0,rtx_car_glows=1,rtx_paint=0,rtx_coat=100,rtx_glow_size=50,rtx_road_detail=60,rtx_roadster=0,rtx_roadster_height=100,rtx_roadster_lean=100,rtx_coupe=1;bool rtx_car_set=true;
+    bool rtx_export_assets=false; // Write rtx-remix/export while driving, for making Remix mods.
     bool rtx_markers=true,rtx_lights=true,rtx_lamp_glows=true,rtx_car_lenses=true,rtx_raster_rain=true,rtx_fixtures=true,rtx_all_around=true,rtx_wet_roads=true,rtx_airport_shine=false,rtx_matte_trim=true;
     bool hdr=false;
     int hdr_paper_white=200,hdr_peak=0;
     bool custom_music=false,loop_track=false,mute_on_focus_loss=false;
     bool skip_intro=false,fast_load=false,clean_hud=true;
     bool discord_presence=false;
+    bool paradise_handling=false,takedowns=false,paradise_camera=false,takedown_camera=false,boost_flames=false; // Off is the original game.
+    bool crash_shots=true;int takedown_view=0; // 0 Paradise's, 1 Burnout 3's.
+    bool traffic_checks=true;int camera_shake=35; // Only with takedowns, and only with the Paradise camera.
     int draw_distance=1,camera_fov=100;
     int language=1; // XC_LANGUAGE; used only by a European executable, read once at game start.
     KeyboardBindings bindings=default_keyboard_bindings();
@@ -151,10 +156,17 @@ struct Preferences {
             else if(key=="rtx_coat") number(rtx_coat,0,200);
             else if(key=="rtx_matte_trim") rtx_matte_trim=value=="1";
             else if(key=="rtx_glow_size") number(rtx_glow_size,10,150);
+            else if(key=="rtx_road_detail") number(rtx_road_detail,0,100);
+            else if(key=="rtx_roadster") number(rtx_roadster,0,int(remix_roadsters.size())-1);
+            else if(key=="rtx_coupe") number(rtx_coupe,0,int(remix_coupes.size())-1);
+            else if(key=="rtx_roadster_height") number(rtx_roadster_height,0,100);
+            else if(key=="rtx_roadster_lean") number(rtx_roadster_lean,0,100);
+            else if(key=="rtx_export_assets") rtx_export_assets=value=="1";
             else if(key=="rtx_car_lenses") rtx_car_lenses=value=="1";
             else if(key=="rtx_fixtures") rtx_fixtures=value=="1";
             else if(key=="rtx_all_around") rtx_all_around=value=="1";
             else if(key=="rtx_wet_roads") rtx_wet_roads=value=="1";
+            else if(key=="rtx_car_set") rtx_car_set=value=="1";
             else if(key=="rtx_raster_rain") rtx_raster_rain=value=="1";
             else if(key=="rtx_airport_shine") rtx_airport_shine=value=="1";
             else if(key=="hdr_paper_white") number(hdr_paper_white,80,500);
@@ -172,6 +184,16 @@ struct Preferences {
             else if(key=="custom_music") custom_music=value=="1";
             else if(key=="loop_track") loop_track=value=="1";
             else if(key=="skip_intro") skip_intro=value=="1";
+            else if(key=="paradise_handling") paradise_handling=value=="1";
+            else if(key=="drive_style") {} // Older builds had a second style.
+            else if(key=="takedowns") takedowns=value=="1";
+            else if(key=="paradise_camera") paradise_camera=value=="1";
+            else if(key=="takedown_camera") takedown_camera=value=="1";
+            else if(key=="crash_shots") crash_shots=value=="1";
+            else if(key=="takedown_view") takedown_view=value=="1"?1:0;
+            else if(key=="traffic_checks") traffic_checks=value=="1";
+            else if(key=="camera_shake") {int shake=0;const auto end=value.data()+value.size();if(const auto read=std::from_chars(value.data(),end,shake);read.ec==std::errc{} && read.ptr==end) camera_shake=std::clamp(shake,0,100);}
+            else if(key=="boost_flames") boost_flames=value=="1";
             else if(key=="discord_presence") discord_presence=value=="1";
             else if(key=="fast_load") fast_load=value=="1";
             else if(key=="clean_hud") clean_hud=value=="1";
@@ -219,7 +241,8 @@ struct Preferences {
             <<"\nantialiasing="<<antialiasing<<"\nanisotropy="<<anisotropy
             <<"\nambient_occlusion="<<ambient_occlusion<<"\nambient_occlusion_strength="<<ambient_occlusion_strength
             <<"\nrtx_remix="<<rtx_remix<<"\nrtx_weather="<<rtx_weather<<"\nrtx_time="<<rtx_time<<"\nrtx_fog="<<rtx_fog<<"\nrtx_night="<<rtx_night<<"\nrtx_markers="<<rtx_markers<<"\nrtx_lights="<<rtx_lights<<"\nrtx_lamps="<<rtx_lamps<<"\nrtx_vehicles="<<rtx_vehicles<<"\nrtx_exposure="<<rtx_exposure<<"\nrtx_car_glows="<<rtx_car_glows
-            <<"\nrtx_lamp_glows="<<rtx_lamp_glows<<"\nrtx_car_lenses="<<rtx_car_lenses<<"\nrtx_raster_rain="<<rtx_raster_rain<<"\nrtx_fixtures="<<rtx_fixtures<<"\nrtx_all_around="<<rtx_all_around<<"\nrtx_wet_roads="<<rtx_wet_roads<<"\nrtx_airport_shine="<<rtx_airport_shine<<"\nrtx_finish="<<rtx_paint<<"\nrtx_coat="<<rtx_coat<<"\nrtx_matte_trim="<<rtx_matte_trim<<"\nrtx_glow_size="<<rtx_glow_size<<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
+            <<"\nrtx_lamp_glows="<<rtx_lamp_glows<<"\nrtx_car_lenses="<<rtx_car_lenses<<"\nrtx_raster_rain="<<rtx_raster_rain<<"\nrtx_fixtures="<<rtx_fixtures<<"\nrtx_all_around="<<rtx_all_around<<"\nrtx_wet_roads="<<rtx_wet_roads<<"\nrtx_airport_shine="<<rtx_airport_shine<<"\nrtx_car_set="<<rtx_car_set<<"\nrtx_roadster="<<rtx_roadster<<"\nrtx_roadster_height="<<rtx_roadster_height<<"\nrtx_roadster_lean="<<rtx_roadster_lean<<"\nrtx_coupe="<<rtx_coupe<<"\nrtx_finish="<<rtx_paint<<"\nrtx_coat="<<rtx_coat<<"\nrtx_matte_trim="<<rtx_matte_trim<<"\nrtx_glow_size="<<rtx_glow_size<<"\nrtx_road_detail="<<rtx_road_detail<<"\nrtx_export_assets="<<rtx_export_assets<<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
+            <<"\nparadise_handling="<<paradise_handling<<"\ntakedowns="<<takedowns<<"\nparadise_camera="<<paradise_camera<<"\ntakedown_camera="<<takedown_camera<<"\ntakedown_view="<<takedown_view<<"\ncrash_shots="<<crash_shots<<"\ntraffic_checks="<<traffic_checks<<"\ncamera_shake="<<camera_shake<<"\nboost_flames="<<boost_flames
             <<"\nskip_intro="<<skip_intro<<"\nfast_load="<<fast_load<<"\nclean_hud="<<clean_hud<<"\nmotion_blur="<<motion_blur<<"\ndraw_distance="<<draw_distance
             <<"\ncustom_music="<<custom_music<<"\nloop_track="<<loop_track<<"\nmusic_folder="<<music_folder.data()<<"\ndiscord_presence="<<discord_presence<<'\n';
         for(unsigned i=0;i<input_actions.size();++i) file<<"key_"<<input_actions[i].id<<'='<<bindings[i]<<'\n';
@@ -231,7 +254,7 @@ struct Preferences {
     void select_refresh_rate(int rate) {refresh_rate=rate;}
     float aspect() const {return aspect_ratio==2?21.0f/9:aspect_ratio==1?16.0f/9:4.0f/3;}
     RemixOptions remix_options() const {return {rtx_weather,rtx_time,rtx_fog,rtx_night,rtx_markers,rtx_lights,rtx_lamps,rtx_vehicles,
-        rtx_exposure,rtx_lamp_glows,rtx_car_glows,rtx_car_lenses,rtx_raster_rain,rtx_fixtures,rtx_all_around,rtx_wet_roads,rtx_airport_shine,rtx_paint,rtx_coat,rtx_matte_trim,rtx_glow_size};}
+        rtx_exposure,rtx_lamp_glows,rtx_car_glows,rtx_car_lenses,rtx_raster_rain,rtx_fixtures,rtx_all_around,rtx_wet_roads,rtx_airport_shine,rtx_paint,rtx_coat,rtx_matte_trim,rtx_glow_size,rtx_road_detail,rtx_export_assets,rtx_car_set?rtx_roadster:0,rtx_roadster_height,rtx_roadster_lean,rtx_car_set,rtx_car_set?rtx_coupe:0};}
     HdrSettings hdr_options() const {return {hdr,unsigned(hdr_paper_white),unsigned(hdr_peak)};}
     float output_gain(bool focused) const {return muted || (mute_on_focus_loss && !focused)?0:volume/100.0f;}
 
@@ -409,6 +432,7 @@ void settings_icon(ImDrawList& draw,int kind,ImVec2 p,ImU32 color,float scale) {
         draw.PathBezierCubicCurveTo(point(7,9.2f),point(6,8),point(3,9));
         draw.PathStroke(color,stroke,ImDrawFlags_Closed);break;
     case 8:draw.AddRect(point(2,1),point(18,19),color,2*scale,scale);for(int i=0;i<3;++i) line(6,6.0f+4*i,14,6.0f+4*i);break;
+    case 9:line(1,14,1,10);line(1,10,5,9);line(5,9,8,5);line(8,5,14,5);line(14,5,17,9);line(17,9,19,10);line(19,10,19,14);line(19,14,1,14);for(const float x:{5.5f,14.5f}) draw.AddCircleFilled(point(x,14),2.2f*scale,color);break;
     }
 }
 void setting_label(const char* text) {
@@ -1348,8 +1372,21 @@ struct App {
             ImGui::Image(logo.Get(),{64*ui_scale,64*ui_scale});
             ImGui::SetCursorPos({header.x,header.y+74*ui_scale});ImGui::Separator();ImGui::Spacing();
             bool changed=false;
-            constexpr const char* categories[]={"Game files","General","Audio","Graphics","Enhancements","Controls","Achievements","Mods","Diagnostics"};
-            constexpr const char* navigation[]={"        Game files","        General","        Audio","        Graphics","        Enhancements","        Controls","        Achievements","        Mods","        Diagnostics"};
+            {
+                // How the player's car drives, within reach on every page.
+                const auto below=ImGui::GetCursorPos();
+                constexpr const char* styles[]={"Burnout 2 (original)","Burnout Paradise"};
+                int style=settings.paradise_handling?1:0;
+                ImGui::SetCursorPos({header.x+88*ui_scale,header.y+6*ui_scale});ImGui::TextDisabled("DRIVING STYLE");
+                ImGui::SetCursorPos({header.x+88*ui_scale,header.y+28*ui_scale});ImGui::SetNextItemWidth(260*ui_scale);
+                if(ImGui::Combo("##Driving style",&style,styles,int(std::size(styles)))) {
+                    settings.paradise_handling=settings.paradise_camera=settings.boost_flames=style!=0;changed=true;
+                }
+                setting_help("How your car drives. Changes at once, even mid-race, and also switches the Paradise camera and boost flames on or off. Burnout Paradise works out engine, tyres, steering and drifts the way that game does. Touch the brake while steering to start a drift; the gas holds it, lifting off or steering the other way ends it. With automatic gears, the gear buttons (B and Y on an Xbox pad) are the handbrake: a short pull starts a drift, a long one spins the car round, also in reverse. Takedowns are a separate switch in Enhancements.");
+                ImGui::SetCursorPos(below);
+            }
+            constexpr const char* categories[]={"Game files","General","Audio","Graphics","Enhancements","Controls","Achievements","Mods","Diagnostics","Cars"};
+            constexpr const char* navigation[]={"        Game files","        General","        Audio","        Graphics","        Enhancements","        Controls","        Achievements","        Mods","        Diagnostics","        Cars"};
             if(select_category>=0 && select_category<int(std::size(categories))) {category=select_category;cancel_bindings();}
             select_category=-1;
             ImGui::BeginChild("Settings body",{0,-66*ui_scale},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
@@ -1579,18 +1616,13 @@ struct App {
                             changed|=ImGui::SliderInt("##RTX vehicles",&settings.rtx_vehicles,0,500,"%d%%",ImGuiSliderFlags_AlwaysClamp);
                             setting_help("100% is about as bright as real headlights, brake lights and indicators.");
                             ImGui::EndDisabled();
-                            setting_label("Car paint");
-                            if(ImGui::Combo("##RTX paint",&settings.rtx_paint,remix_paints.data(),int(remix_paints.size()))) changed=true;
-                            setting_help("Showroom follows the car select screen: the soft silvery sheen of the original under a clear lacquer. Original is paint with a soft shine and no lacquer. Gloss and Metallic give every car the same kind of finish.");
-                            ImGui::BeginDisabled(settings.rtx_paint==1);
-                            setting_label("Paint reflections");
-                            changed|=ImGui::SliderInt("##RTX coat",&settings.rtx_coat,0,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-                            setting_help("How strongly the clear lacquer over the paint reflects. The paler the paint, the sooner its sharp reflections fade below 100%. 0% is bare paint.");
-                            changed|=ImGui::Checkbox("Matte grilles and plastics",&settings.rtx_matte_trim);
-                            setting_help("Dark grilles, rubber and the underside reflect less than the paint around them.");
-                            ImGui::EndDisabled();
                             changed|=ImGui::Checkbox("Keep what is behind the camera",&settings.rtx_all_around);
                             setting_help("Buildings, cars and lamps outside the picture still give light, cast shadows and appear in reflections. Turning it off is faster.");
+                            setting_label("Road detail");
+                            changed|=ImGui::SliderInt("##RTX road detail",&settings.rtx_road_detail,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("Cracks, tar seams and stains in the road's texture stay rough and dull, so sunlight no longer shines off the whole road alike. Shiny pavements and other glossy ground follow it too. 0% reflects as the original specular map says.");
+                            changed|=ImGui::Checkbox("Export assets for modding",&settings.rtx_export_assets);
+                            setting_help("While on, the scenery you drive past is written to rtx-remix/export: each texture (DDS) and mesh (USD) once, and per track a stage with every placement, like a Remix capture but gathered over the whole drive. Remix mods in rtx-remix/mods replace them by the names used there: mat_<texture hash> and mesh_<key>.");
                             changed|=ImGui::Checkbox("Wet roads in the rain",&settings.rtx_wet_roads);
                             setting_help("Roads turn smooth and shiny when it rains. The airport has its own setting.");
                             changed|=ImGui::Checkbox("Tunnel and ceiling lamps",&settings.rtx_fixtures);
@@ -1643,6 +1675,32 @@ struct App {
                         setting_label("Texture filtering");
                         if(ImGui::Combo("##Anisotropic filtering",&selected,filters,int(std::size(filters)))) {settings.anisotropy=values[selected];changed=true;}
                         setting_help("Keeps road and other textures sharper at an angle. The original game uses anisotropic filtering. Original preserves each texture's settings; higher values use more GPU power.");
+                        ImGui::Spacing();ImGui::SeparatorText("DRIVING");
+                        changed|=ImGui::Checkbox("Paradise camera",&settings.paradise_camera);
+                        setting_help("The chase, bumper and crash views move like Burnout Paradise's: they swing, lag, shake with speed and when you hit or are hit, and widen with speed and boost. Looking back uses the same camera turned round, and walls no longer hide the car. Off is the original game. Applies immediately.");
+                        ImGui::BeginDisabled(!settings.paradise_camera);
+                        setting_label("Camera shake");
+                        if(ImGui::SliderInt("##Camera shake",&settings.camera_shake,0,100,"%d%%")) changed=true;
+                        setting_help("How much the Paradise camera shakes with speed, boost and hits. 100% is Burnout Paradise's own strength, 0% is perfectly steady. Applies immediately.");
+                        changed|=ImGui::Checkbox("Varied crash shots",&settings.crash_shots);
+                        setting_help("Films your crashes like Burnout Paradise: close by, from the roadside, or travelling with a wreck that rolls, and every third big one in slow motion. While you steer the wreck the view stays behind it. Off always hangs behind. Applies immediately.");
+                        ImGui::EndDisabled();
+                        changed|=ImGui::Checkbox("Boost flames",&settings.boost_flames);
+                        setting_help("Flames from the exhausts of every car that is boosting, switched like Burnout Paradise's. One player only, and not with RTX Remix. Off is the original game. Applies immediately.");
+                        changed|=ImGui::Checkbox("Takedowns",&settings.takedowns);
+                        setting_help("Burnout 3's rules. Slam a rival from the side or shunt them from behind and they lose control for a moment: any wall or traffic then wrecks them. Grind them on a wall, ram their side, slam them hard while boosting, or slam twice and they are out too. Rivals slam back and can take you down. Slams steal boost, every takedown adds a spare boost bar, and sitting close behind a rival earns boost. In a crash, hold boost to slow time and steer your wreck into rivals. Off is the original game. Applies immediately.");
+                        ImGui::BeginDisabled(!settings.takedowns);
+                        changed|=ImGui::Checkbox("Takedown camera",&settings.takedown_camera);
+                        setting_help("After a takedown, a short slow-motion look at the wreck. You keep steering meanwhile, and nothing wrecks you. One player only. Applies immediately.");
+                        ImGui::BeginDisabled(!settings.takedown_camera);
+                        constexpr const char* takedown_views[]={"Burnout Paradise","Burnout 3"};
+                        setting_label("Takedown view");
+                        if(ImGui::Combo("##Takedown view",&settings.takedown_view,takedown_views,int(std::size(takedown_views)))) changed=true;
+                        setting_help("Burnout Paradise flies from your car to the wreck and back, sometimes with a roadside or travelling shot, and has a longer one for revenge. Burnout 3 cuts to a view that circles the wreck.");
+                        ImGui::EndDisabled();
+                        changed|=ImGui::Checkbox("Traffic checking",&settings.traffic_checks);
+                        setting_help("Like Burnout Revenge: above 75 mph, cars and vans going your way are knocked aside instead of wrecking you. Knock one into a rival for a takedown. Trucks, buses, oncoming and crossing traffic still crash you. Not in Crash mode. Applies immediately.");
+                        ImGui::EndDisabled();
                         ImGui::Spacing();ImGui::SeparatorText("MISCELLANEOUS");
                         changed|=ImGui::Checkbox("Clean HUD",&settings.clean_hud);
                         setting_help("Redraws the original HUD lettering, outlines, arrows, menu boxes, wreaths, Xbox button icons and gauges with smooth edges. Also prevents faded Crash bonus numbers from reappearing. Applies immediately.");
@@ -1716,6 +1774,45 @@ struct App {
                     }
                     case 6:achievements_interface();break;
                     case 7:changed|=mods_interface();break;
+                    case 9:
+                        ImGui::SeparatorText("CAR MODELS");
+                        if(!settings.rtx_remix) {
+                            ImGui::TextWrapped("Remastered cars and their paint are drawn by RTX Remix, which is off.");
+                            ImGui::BeginDisabled(!Remix::supported());changed|=ImGui::Checkbox("Path tracing (F10)",&settings.rtx_remix);ImGui::EndDisabled();
+                        } else {
+                            setting_label("All cars");
+                            constexpr const char* looks[]={"Original","Remastered"};int look=settings.rtx_car_set;
+                            if(ImGui::Combo("##RTX cars",&look,looks,2)) {settings.rtx_car_set=look!=0;changed=true;}
+                            setting_help("Switches every player car at once, for you and for rivals. Remastered draws the remade version of each car that has one. They drive, dent and wear their colours like the originals. The car select screen always shows the original.");
+                            ImGui::BeginDisabled(!settings.rtx_car_set);
+                            setting_label("Roadster body");
+                            if(ImGui::Combo("##RTX roadster",&settings.rtx_roadster,remix_roadsters.data(),int(remix_roadsters.size()))) changed=true;
+                            setting_help("Which body the Roadster wears in races, for you and for rivals who drive one. It still drives like the original. The remakes keep their own colours and take their finish from Car paint below. The car select screen always shows the original.");
+                            if(settings.rtx_roadster==2) {
+                                setting_label("GT-R lowering");
+                                changed|=ImGui::SliderInt("##RTX roadster height",&settings.rtx_roadster_height,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                                setting_help("How much lower than the original its body sits. The body lifts by itself where the wheels or the road would touch it.");
+                                setting_label("GT-R wheel lean");
+                                changed|=ImGui::SliderInt("##RTX roadster lean",&settings.rtx_roadster_lean,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                                setting_help("How far the tops of the wheels lean inwards. 0% stands them upright.");
+                            }
+                            setting_label("Coupe body");
+                            if(ImGui::Combo("##RTX coupe",&settings.rtx_coupe,remix_coupes.data(),int(remix_coupes.size()))) changed=true;
+                            setting_help("Which body the Coupe wears in races, for you and for rivals who drive one. It still drives like the original. JGTC spec keeps its own livery in solid, lacquered racing paint, whatever Car paint says. The car select screen always shows the original.");
+                            ImGui::EndDisabled();
+                            ImGui::Spacing();ImGui::SeparatorText("PAINT");
+                            setting_label("Car paint");
+                            if(ImGui::Combo("##RTX paint",&settings.rtx_paint,remix_paints.data(),int(remix_paints.size()))) changed=true;
+                            setting_help("Showroom follows the car select screen: the soft silvery sheen of the original under a clear lacquer. Original is paint with a soft shine and no lacquer. Gloss and Metallic give every car the same kind of finish. The last four are for racers only: Two-layer metallic is a metallic base under a real clear coat, Pearl shifts its colour with the angle, and Matte and Chrome have no clear coat.");
+                            ImGui::BeginDisabled(settings.rtx_paint==1 || settings.rtx_paint==7 || settings.rtx_paint==8);
+                            setting_label("Paint reflections");
+                            changed|=ImGui::SliderInt("##RTX coat",&settings.rtx_coat,0,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+                            setting_help("How strongly the clear lacquer over the paint reflects. The paler the paint, the sooner its sharp reflections fade below 100%. 0% is bare paint.");
+                            changed|=ImGui::Checkbox("Matte grilles and plastics",&settings.rtx_matte_trim);
+                            setting_help("Dark grilles, rubber and the underside reflect less than the paint around them.");
+                            ImGui::EndDisabled();
+                        }
+                        break;
                     case 8:
                         ImGui::SeparatorText("CAPTURE & PERFORMANCE");
                         if(ImGui::Button("Capture frame (F8)")) capture_frame();
@@ -1796,6 +1893,7 @@ struct App {
         }
         achievement_toast();
         script_toast();
+        takedown_toast();
         if(playing && settings.rtx_remix && remix && !remix->ready()) {
             const auto* viewport=ImGui::GetMainViewport();
             ImGui::SetNextWindowPos({viewport->WorkPos.x+12*ui_scale,viewport->WorkPos.y+viewport->WorkSize.y-12*ui_scale},ImGuiCond_Always,{0,1});
@@ -1863,7 +1961,51 @@ struct App {
         return race;
     }
     SceneLights scene_lights;
+    ParadiseDrive drive;
+    std::string drive_message;
+    std::uint64_t drive_message_started=0;
+    unsigned drive_tuning_frames=0;
+    void configure_drive(const Preferences& selected) {
+        drive.choose(settings_path.parent_path()/"paradise-drive-10.txt");
+        drive.handling=selected.paradise_handling;drive.wanted_takedowns=drive.takedowns=selected.takedowns;drive.wanted_takedown_camera=selected.takedown_camera;
+        drive.camera=selected.paradise_camera;drive.takedown_camera=selected.takedown_camera && selected.takedowns;drive.flames=selected.boost_flames;drive.traffic_checks=selected.traffic_checks;drive.crash_shots=selected.crash_shots;drive.takedown_orbit=selected.takedown_view==1;drive.steady=float(selected.camera_shake)/100;
+        if(!drive.takedowns) {drive.messages.clear();drive.notes.clear();drive.hiding=false;drive_message.clear();}
+        refresh_drive_tuning();
+    }
+    // What sets off a Crashbreaker (gear up or down: B and Y), as the player has it.
+    void name_blast_keys() {
+        const bool pad=input && input->controller_id(0);std::string names;
+        for(const unsigned action:{9U,11U}) {
+            const auto binding=settings.controller_bindings[0][action];const int key=settings.bindings[action];
+            const std::string name=pad?(binding.source==ControllerSource::none?std::string():input->controller_binding_name(0,binding)):key>0?std::string(SDL_GetScancodeName(SDL_Scancode(key))):std::string();
+            if(!name.empty()) names+=(names.empty()?"":" or ")+name;
+        }
+        drive.blast_keys=names.empty()?"gear up or down":names;
+    }
+    void refresh_drive_tuning() {
+        if(!drive.any()) return;
+        name_blast_keys();
+        const auto before=drive.tuning_error;drive.refresh_tuning();
+        if(!drive.tuning_error.empty() && drive.tuning_error!=before) log_message(drive.tuning_path.filename().string()+": cannot read "+drive.tuning_error+"; using its default.");
+    }
+    void takedown_toast() {
+        if(!playing) return;
+        const auto now=SDL_GetTicksNS();
+        if(auto text=drive.take_message()) {drive_message=std::move(*text);drive_message_started=now;}
+        if(drive_message.empty()) return;
+        const auto age=float(now-drive_message_started)/1e9f;
+        if(age>=2.2f) {drive_message.clear();return;}
+        const auto* viewport=ImGui::GetMainViewport();
+        const float size=viewport->WorkSize.y*.085f*(1+.5f*std::max(0.f,1-age*6)),alpha=std::clamp((2.2f-age)*2.5f,0.f,1.f);
+        auto* list=ImGui::GetForegroundDrawList();
+        const auto extent=heading_font->CalcTextSizeA(size,10000,0,drive_message.c_str());
+        const ImVec2 at{viewport->WorkPos.x+(viewport->WorkSize.x-extent.x)*.5f,viewport->WorkPos.y+viewport->WorkSize.y*.24f-extent.y*.5f};
+        const float edge=std::max(2.f,size*.05f);
+        list->AddText(heading_font,size,{at.x+edge,at.y+edge},ImGui::GetColorU32(ImVec4{0,0,0,alpha*.85f}),drive_message.c_str());
+        list->AddText(heading_font,size,at,ImGui::GetColorU32(ImVec4{1,.55f,.1f,alpha}),drive_message.c_str());
+    }
     void game_flip() {
+        if(++drive_tuning_frames>=60) {drive_tuning_frames=0;refresh_drive_tuning();}
         const bool fast_loading=game && game->fast_loading();
         auto now=SDL_GetTicksNS();source_pacer.due(settings.refresh_rate,now);
         while(running && !fast_loading && !display_paced() && now<source_pacer.next) {
@@ -1930,6 +2072,7 @@ struct App {
         if(display_changed) {renderer->refresh_display();display_changed=false;}
         const auto apply=[&](const Preferences& selected) {
             configure_remix(selected.rtx_remix && settings.rtx_remix);
+            configure_drive(selected);
             renderer->configure(selected.resolution_scale,selected.antialiasing,selected.anisotropy,
                 unsigned(selected.ambient_occlusion),selected.ambient_occlusion_strength/100.0f,selected.hdr_options());
             if(game) game->settings({selected.aspect_ratio!=0,selected.aspect_ratio==2,selected.motion_blur && !selected.rtx_remix,
@@ -1980,6 +2123,7 @@ struct App {
         host.loop_track=settings.loop_track;
         host.music_loop_changed=[this](bool enabled) {settings.loop_track=enabled;settings_dirty=true;save_settings();};
         host.achievements=&achievements;host.scene_lights=&scene_lights;
+        configure_drive(settings);drive.start();drive.players={};drive.views={};drive.fires={};drive.springs={};drive.effects.clear();drive.cues.clear();drive.takedown={};drive.slowed=false;drive.messages.clear();drive.notes.clear();drive.hiding=false;drive_message.clear();host.drive=&drive;
         host.script_output=[this](const ScriptResult& output) {receive_script_output(output);};
         host.performance=&performance;
         host.trace_io=trace_io;

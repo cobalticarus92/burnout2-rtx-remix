@@ -51,11 +51,32 @@ struct RemixOptions {
     int coat=100;        // Percent of the reflection of the lacquer over it.
     bool matte_trim=true; // Grilles and plastics on the painted parts have less lacquer.
     int glow_size=50;    // Percent of the size the game gives its glows.
+    int road_detail=60;  // Percent: how much cracks, seams and stains in a road's texture take from its reflection.
+    bool export_assets=false; // Write scenery textures, meshes and placements to rtx-remix/export, for making Remix mods.
+    int roadster=0;           // The body drawn for the Roadster: one of remix_roadsters.
+    int roadster_height=100;  // Percent of the GT-R spec car's lowering, and
+    int roadster_lean=100;    // of the lean of its wheels.
+    bool car_set=true;        // Every other player car is drawn as its remake, where cars/set has one.
+    int coupe=0;              // The body drawn for the Coupe: one of remix_coupes.
     bool operator==(const RemixOptions&) const=default;
 };
 inline constexpr std::array remix_weathers{"Follow the track","Clear","Light clouds","Cloudy","Overcast","Fog","Storm"};
 inline constexpr std::array remix_car_glows{"Off","Headlights only","All"};
-inline constexpr std::array remix_paints{"Showroom","Original","Gloss","Metallic","Metallic racers, plain traffic"};
+inline constexpr std::array remix_paints{"Showroom","Original","Gloss","Metallic","Metallic racers, plain traffic","Two-layer metallic","Pearl","Matte","Chrome"};
+// The last four are for racers; everyday traffic keeps a plain gloss. A base of some metal under a smooth
+// clear coat, or bare. Film: nanometres of a thin layer that shifts the colour with the angle.
+// Depth: how much light the coat takes on its way to the base and back, a little more of the colours the
+// paint is not. That makes the shade deep and leaves the gleams bright. Grain: the fine metal of remix/cars/paint/glitter.bin.
+struct PaintRecipe {float metal,rough;bool coat;float film,depth;bool grain;};
+inline constexpr int first_recipe=5;
+inline constexpr std::array paint_recipes{PaintRecipe{.55f,.22f,true,0,.5f,true},PaintRecipe{.5f,.24f,true,420,0,false},PaintRecipe{.2f,.5f,false,0,0,false},PaintRecipe{1,.03f,false,0,0,false}};
+inline const PaintRecipe* paint_recipe(int paint) {const auto i=paint-first_recipe;return i>=0 && i<int(paint_recipes.size())?&paint_recipes[unsigned(i)]:nullptr;}
+inline std::array<float,3> coat_tint(const PaintRecipe& recipe,float r,float g,float b) {
+    const float most=std::max({r,g,b,.02f});const auto part=[&](float v) {return (1-recipe.depth)*std::pow(std::clamp(v/most,.02f,1.f),.25f);};return {part(r),part(g),part(b)};
+}
+inline constexpr float coat_reflection=.0533f; // Of a real clear coat, refractive index 1.6, seen head-on.
+inline constexpr std::array remix_roadsters{"Original","Vanilla remake (yellow)","GT-R spec"};
+inline constexpr std::array remix_coupes{"Original","JGTC spec"};
 inline constexpr std::array remix_times{"Follow the track","Day","Golden hour","Sunset","Dusk","Night"};
 // RTX Remix Plus renderer. Rebuilds the game's 3D scene from its draws and
 // path traces it through the Remix C API in a child window over the game image.

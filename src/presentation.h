@@ -14,7 +14,7 @@ class Presentation {
 public:
     void reset();
     void frame(Cpu&,std::uint32_t address,bool destroy=false);
-    void camera(Cpu&,std::uint32_t wrapper,unsigned controller=0);
+    void camera(Cpu&,std::uint32_t wrapper,unsigned controller=0,Memory* memory=nullptr,std::uint32_t racer=0);
     void camera_cut(Cpu&,std::uint32_t wrapper);
     std::optional<std::array<float,3>> camera_lens(std::uint32_t address) const;
     void begin(Cpu&,Memory&);
@@ -58,7 +58,9 @@ private:
         std::uint32_t wrapper=0,address=0,frame=0,mode=0,projection=0;
         std::uint64_t touched=0,step=0;
         std::array<float,3> previous{},current{};
-        std::array<float,3> rendered{};
+        std::array<float,3> rendered{},original{};
+        // A Paradise or takedown view replaces the drawn pose until end().
+        std::uint32_t racer=0;std::array<std::uint32_t,16> pose{};bool posed=false,replaced=false;
         unsigned controller=0;
         float view_scale=0;
         bool paired=false,applied=false,cut=false,rendered_valid=false;
@@ -76,6 +78,10 @@ private:
     std::array<Shadow,128> shadows_{};
     std::array<ShadowSource,128> shadow_sources_{};
     EffectClock sparks_{};
+    // Body tilt and front wheels as Paradise handling shows them, until end().
+    struct Look {std::uint32_t body=0;std::array<std::uint32_t,2> tilt{},wheels{};std::array<std::array<std::uint32_t,16>,2> poses{};};
+    std::array<Look,2> looks_{};
+    unsigned look_count_=0;
     std::array<std::uint32_t,3> ghost_original_{};
     std::uint32_t ghost_position_=0;
     unsigned shadow_count_=0;
@@ -86,6 +92,7 @@ private:
     float ui_fraction_=0;
     void car(Cpu&,Memory&,std::uint32_t address);
     void cameras(Cpu&,Memory&);
+    void look(Cpu&,Memory&,std::uint32_t car,std::uint32_t body,unsigned wheels);
     void forget(std::uint32_t matrix);
 };
 }

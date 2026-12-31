@@ -21,6 +21,7 @@ struct SceneLight {
     float area=0;                       // Shining surface of a fixture in a ceiling or a wall, in square metres.
     std::array<float,3> along{};        // The way its long side runs, across its direction,
     float length=0,width=0;             // and its sides in metres.
+    float radius=0;                     // Of the lamp itself, where it is known.
     std::vector<std::array<float,3>> bulbs; // The points of a car's lamp that this light stands for.
 };
 // Filled while the game draws its cars, and taken over once per frame.
