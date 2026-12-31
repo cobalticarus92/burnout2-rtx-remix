@@ -339,6 +339,7 @@ public:
     void lead(Memory&) const; // Puts every car where it was.
     std::vector<std::uint32_t> crash_now(const Memory&) const; // Who crashed at this point and has not yet.
     bool crash_soon(const Memory&,std::uint32_t racer) const;
+    float race_clock=0; // The last race time seen; it falls when another race begins.
     std::string blast_keys="gear up or down"; // The buttons for it, by the names on the player's own keyboard or pad.
     struct MenuItem {std::uint32_t text=0,flags=0,type=0,mode=0;};
     struct Menu {std::uint32_t column=0;unsigned first=0;std::vector<MenuItem> all;} menu;

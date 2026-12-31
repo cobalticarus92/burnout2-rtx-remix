@@ -124,6 +124,11 @@ void ParadiseDrive::mode_step(Memory& memory,std::uint32_t racer) {
     const bool rage=raging(memory),breaker=breaking(memory);
     takedowns=wanted_takedowns || rage;takedown_camera=wanted_takedown_camera && takedowns;
     if(human(memory,racer)!=0) return;
+    // Another race: a chain of the last one is over.
+    if(const float now=real(memory,racer+0x14);std::isfinite(now)) {
+        if(now<race_clock-.05f) {auto& p=player(*this,0,racer);p.chain=0;p.prey=0;p.since_takedown=1000;}
+        race_clock=now;
+    }
     if(!rage && !breaker) {
         if(event.racer) {event={};blasts.clear();exploding.clear();caught.clear();exploded.clear();later.clear();}
         return;
@@ -409,6 +414,7 @@ bool ParadiseDrive::talking(const Memory& memory) const {
     const auto me=memory.load<std::uint32_t>(0x2FE370),second=memory.load<std::uint32_t>(0x2FE374);const auto& p=players[0];
     if(!takedowns || !me || p.racer!=me || human(memory,me)!=0 || demo(memory) || (second && human(memory,second)>=0) || hiding || takedown.victim) return false;
     if(!memory.load<std::uint32_t>(0x2FFDAC) || memory.load<std::uint32_t>(me+0xCD0) || finished(memory,me)) return false;
+    if(const auto kind=memory.load<std::uint32_t>(0x34AB58);kind==7 || kind==0xE) return false; // No rivals at a Crash junction.
     return p.prey>0 || (tuning.chain_show>0 && p.chain && p.since_takedown<tuning.chain_window);
 }
 // What the race display says in these modes, on its own 640 by 480 grid.

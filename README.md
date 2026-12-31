@@ -48,15 +48,30 @@ If path tracing turns itself off, the reason is shown under the same setting.
 | **Scenery** | What is behind the camera stays in the scene, so it still casts shadows and shows up in reflections. |
 | **Original effects** | Rain, splashes, snow, start and finish signs and rival markers are kept. |
 
-### Settings
+### Driving, takedowns and new modes
 
-All of these are under **Esc → Enhancements → RTX Remix** and apply at once.
+These work with path tracing on or off. The driving style and the options under
+**Esc → Enhancements → Driving** are off at first, which gives you the original game.
+
+| | |
+| --- | --- |
+| **Driving style** | At the top of the Esc panel: Burnout 2 (original) or Burnout Paradise, with its drifts, handbrake turns and boost for clean landings, flat spins and barrel rolls. |
+| **Takedowns** | Slam rivals into walls and traffic, in the style of Burnout 3. Each takedown makes your boost bar longer, up to x4. |
+| **Traffic checking** | Above 75 mph, cars and vans going your way are knocked aside, and can take out rivals. |
+| **Cameras** | Paradise-style chase, bumper, crash and look-back views with adjustable shake, and a takedown camera. |
+| **Road Rage** | In the main menu: three minutes to take down as many rivals as you can. |
+| **Crashbreaker** | In the main menu: blow up your wreck to set off the junction. |
+
+### RTX Remix settings
+
+These are under **Esc → Enhancements → RTX Remix** and apply at once.
 
 - **Weather**, **Time of day** and **Fog amount**: follow the track, or choose your own.
 - **Night brightness** and **Night exposure**: nights are physically dark by default.
 - **Street lamp** and **Car light brightness**, and the glows drawn around lamps.
-- **Car paint**: Showroom follows the car select screen. Original, Gloss and
-  Metallic are there too, with a strength for the paint's reflections.
+- **Car paint**, now under **Esc → Cars**: Showroom follows the car select screen.
+  Original, Gloss, Metallic, Pearl, Matte and Chrome are among the others, with a
+  strength for the paint's reflections.
 - **Keep what is behind the camera**: turn it off for more speed.
 - Wet roads, tunnel lamps, glowing car lamps, rain and markers can each be switched.
 
@@ -70,6 +85,10 @@ runtime offers. The looks of the tracks are plain text files in `remix\weather`.
 - The same options as in the original recompilation still apply, but its
   antialiasing and ambient occlusion have no effect on the path traced picture.
 - Not every track and mode has been checked.
+- Boost flames do not show with path tracing on.
+- Replays of a race with takedowns do not show the same traffic as the race.
+- **Esc → Cars** also lists remastered car models. Their files are not included, so
+  the original cars are drawn whatever is chosen there.
 
 ## Reporting a problem
 
